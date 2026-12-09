@@ -1,0 +1,44 @@
+build/
+install/
+log/
+.deps/
+.runtime/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.mcap
+*.db3
+*.bag
+.env
+.env.*
+*.pem
+*.key
+
+# Generated ROS 2 files
+/build/
+/install/
+/log/
+
+# Locally compiled dependencies
+/.deps/
+/.runtime/
+/.binary/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Simulation assets and recorded datasets
+*.glb
+*.blend
+*.mcap
+*.db3
+*.bag
+*.npz
+
+# Local credentials
+.env
+.env.*
+*.pem
+*.key

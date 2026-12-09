@@ -1,0 +1,9 @@
+repositories:
+  src/glim:
+    type: git
+    url: https://github.com/koide3/glim.git
+    version: 2262aafa2369acff6afab2268a7743aec7a7fa49
+  src/glim_ros2:
+    type: git
+    url: https://github.com/koide3/glim_ros2.git
+    version: 4d4ec524ccf1b02aa09b0af2af767ecc54343798
