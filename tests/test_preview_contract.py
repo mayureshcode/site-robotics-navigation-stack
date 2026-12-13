@@ -25,3 +25,17 @@ def test_preview_is_motion_disabled_and_common_monitor_is_in_path():
 def test_python_syntax():
     for p in (ROOT/'src').rglob('*.py'):
         ast.parse(p.read_text(),filename=str(p))
+
+def test_dashboard_simulation_security_contract():
+    ui=(ROOT/'src/niihan_dashboard/web/js/dashboard.js').read_text()
+    server=(ROOT/'src/niihan_dashboard/niihan_dashboard/dashboard_node.py').read_text()
+    docker=(ROOT/'Dockerfile').read_text()
+    assert "action:'authenticate'" in ui and "crypto.randomUUID()" in ui
+    assert "mapData?.map_id !== latestTelemetry.map_id" in ui
+    assert "action:'renew_control'" in ui and "action:'reset_simulation_guard'" in ui
+    assert 'data.clock_type === \'simulation\'' in ui
+    assert 'elif action == "reset_simulation_guard"' in server
+    assert '"/simulation_motion_gateway/reset_fault"' in server
+    assert 'not self.security.owns(connection)' in server
+    assert 'await self.secured_command' in server
+    assert 'amd64|arm64' in docker and 'install/share/niihan_dashboard/web/js/dashboard.js' in docker
