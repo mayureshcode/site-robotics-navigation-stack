@@ -39,3 +39,20 @@ def test_dashboard_simulation_security_contract():
     assert 'not self.security.owns(connection)' in server
     assert 'await self.secured_command' in server
     assert 'amd64|arm64' in docker and 'install/share/niihan_dashboard/web/js/dashboard.js' in docker
+
+def test_pi5_observer_and_stationary_packaging_contract():
+    ui=(ROOT/'src/niihan_dashboard/web/js/dashboard.js').read_text()
+    compose=(ROOT/'deploy/pi5/compose.yaml').read_text()
+    manage=(ROOT/'deploy/pi5/manage.sh').read_text()
+    package=(ROOT/'scripts/package_pi5.sh').read_text()
+    assert "principal === 'observer'" in ui and "data.role === 'viewer'" in ui
+    assert "['simulation','ros_system'].includes(data.clock_type)" in ui
+    assert "if (!simulationOperator && !readOnlyActions.has(action))" in ui
+    assert 'use_sim_time:=false' in compose and 'network_mode: host' in compose
+    assert 'pull_policy: never' in compose and 'build:' not in compose
+    assert 'privileged:' not in compose and 'devices:' not in compose
+    assert 'credentials/security.json config/security.json' in manage
+    assert '-L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081' in manage
+    assert 'sha256sum -c SHA256SUMS.txt' in manage
+    assert 'docker buildx build --platform linux/arm64' in package
+    assert 'auth["role"] == "viewer"' in package and 'docker save' in package
