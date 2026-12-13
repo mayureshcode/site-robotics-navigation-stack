@@ -19,11 +19,12 @@ COPY dependencies.repos ./
 COPY scripts/platform.sh scripts/environment.sh scripts/build_dependencies.sh scripts/
 RUN source /opt/ros/jazzy/setup.bash && \
     NIIHAN_BUILD_JOBS="$NIIHAN_BUILD_JOBS" bash scripts/build_dependencies.sh
-RUN source /opt/ros/jazzy/setup.bash && vcs import . < dependencies.repos
 COPY scripts/ scripts/
 COPY src/ src/
 COPY tests/ tests/
+COPY Dockerfile ./
 RUN bash scripts/verify_offline.sh
+RUN source /opt/ros/jazzy/setup.bash && vcs import . < dependencies.repos
 RUN source /opt/ros/jazzy/setup.bash && source scripts/environment.sh && \
     colcon build --merge-install --parallel-workers 1 \
       --packages-select glim glim_ros niihan_description niihan_bringup niihan_dashboard niihan_slam \
