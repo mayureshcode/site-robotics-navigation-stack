@@ -22,7 +22,7 @@ cmake -S "$deps/src/gtsam" -B "$deps/build/gtsam" \
   -DCMAKE_INSTALL_PREFIX="$deps/install" -DCMAKE_BUILD_TYPE=Release \
   -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_TESTS=OFF \
   -DGTSAM_WITH_TBB=OFF -DGTSAM_USE_SYSTEM_EIGEN=ON \
-  -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF
+  -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DCMAKE_CXX_FLAGS=-Wno-error=overloaded-virtual
 cmake --build "$deps/build/gtsam" --parallel "$jobs"
 cmake --install "$deps/build/gtsam"
 source "$root/scripts/environment.sh"
