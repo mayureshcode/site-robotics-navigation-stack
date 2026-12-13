@@ -1,0 +1,30 @@
+services:
+  navigation-preview:
+    image: site-robotics-navigation:pi5-integration-arm64
+    pull_policy: never
+    platform: linux/arm64
+    network_mode: host
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-190}"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+    volumes:
+      - ./config:/config:ro
+      - ./data:/data
+    command:
+      - use_sim_time:=false
+      - mode:=auto
+      - environment_id:=pi5-commissioning
+      - glim_config_dir:=/config/glim
+      - site_identity_file:=/config/site_identity.txt
+      - map_directory:=/data/maps
+      - cloud_topic:=/niihan/raw/lidar/points
+      - navigation_scan_topic:=/niihan/navigation/scan
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
