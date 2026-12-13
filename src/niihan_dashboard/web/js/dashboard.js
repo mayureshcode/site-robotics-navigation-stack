@@ -1,7 +1,9 @@
 let ws = null;
 let isConnected = false;
 let mode = "MANUAL";
-let estopActive = false;
+let estopActive = true;
+let authenticated = false, ownsControl = false, renewTimer = null, latestTelemetry = null, pendingRenew = null;
+const readOnlyActions = new Set(['get_map','get_robot_info','get_capture','get_gps_alignment']);
 let nav2Ready = false;
 
 // DOM Elements
@@ -70,7 +72,26 @@ window.addEventListener('load', () => {
     });
     if (!viewer3d) document.querySelector('[data-target="view-2d"]').click();
     document.getElementById('btn-fit-map').addEventListener('click', () => viewer2d.fitMap());
-    connectWebSocket();
+    const panel = document.createElement('section');
+    panel.style.cssText = 'padding:10px;background:#202936;color:white;display:flex;flex-wrap:wrap;gap:8px;align-items:center';
+    panel.innerHTML = '<strong>SECURED OPERATOR</strong><input id="operator-token" type="password" autocomplete="off" placeholder="Operator token"><button id="secure-connect">Connect / authenticate</button><button id="secure-acquire">Acquire control</button><button id="secure-release">Release control</button><button id="secure-confirm">Approve map policy</button><button id="secure-reset">Reset simulation guard</button><span id="secure-state">Disconnected</span>';
+    document.body.prepend(panel);
+    document.getElementById('secure-connect').onclick = () => {
+        if (ws && ws.readyState !== WebSocket.CLOSED) { showCommandStatus('Disconnect or release the current session first.'); return; }
+        const input = document.getElementById('operator-token');
+        const token = input.value.trim();
+        input.value = '';
+        if (token) connectWebSocket(token);
+    };
+    document.getElementById('secure-acquire').onclick = () => sendCommand({action:'acquire_control'});
+    document.getElementById('secure-release').onclick = () => sendCommand({action:'release_control'});
+    document.getElementById('secure-confirm').onclick = () => {
+        if (confirm('Approve the displayed map and operating boundary?')) sendCommand({action:'confirm_map_policy'});
+    };
+    document.getElementById('secure-reset').onclick = () => {
+        if (confirm('Reset simulation motion guard while stationary and clear of obstacles?')) sendCommand({action:'reset_simulation_guard'});
+    };
+    window.addEventListener('pagehide', () => { if (ws) ws.close(); });
 });
 
 function showCommandStatus(message, success = false) {
@@ -80,11 +101,19 @@ function showCommandStatus(message, success = false) {
 }
 
 function sendCommand(command) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !authenticated) {
         showCommandStatus('Dashboard disconnected; command was not sent.');
         return false;
     }
-    ws.send(JSON.stringify(command));
+    const action = command.action;
+    if (!ownsControl && !readOnlyActions.has(action) && !['acquire_control','estop'].includes(action)) {
+        showCommandStatus('Acquire exclusive control first.'); return false;
+    }
+    const motion = ['joystick','nav_goal','start_mission','resume_mission','return_to_dock'].includes(action);
+    if (motion && !motionReady()) { showCommandStatus('Motion inhibited: inspect health, map policy and guard.'); return false; }
+    const request_id = crypto.randomUUID();
+    ws.send(JSON.stringify({...command, request_id, map_id: latestTelemetry?.map_id || undefined}));
+    if (action === 'renew_control') pendingRenew = request_id;
     return true;
 }
 
@@ -96,17 +125,29 @@ function updateGeofenceViews(polygon) {
     if (viewer2d) viewer2d.updateGeofence(polygon);
 }
 
-function connectWebSocket() {
+function motionReady() {
+    const t = latestTelemetry, g = t?.motion_guard;
+    return Boolean(authenticated && ownsControl && t && performance.now()-lastTelemetryAt < 1000 &&
+        t.slam?.simulation === true && t.pose_valid && t.nav2_ready && !t.estop && t.map_policy_ready &&
+        t.hardware_health?.ready && g?.fresh && g.enabled && !g.latched && g.prerequisites);
+}
+let lastTelemetryAt = -Infinity;
+function connectWebSocket(token) {
     ws = new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:8081`);
 
     ws.onopen = () => {
-        isConnected = true;
-        elConn.textContent = "CONNECTED";
-        elConn.className = "status-badge ok";
+        ws.send(JSON.stringify({action:'authenticate',principal:'operator',token}));
+        token = '';
+        elConn.textContent = "AUTHENTICATING";
     };
 
     ws.onclose = () => {
         isConnected = false;
+        authenticated = ownsControl = false;
+        latestTelemetry = null;
+        pendingRenew = null;
+        clearInterval(renewTimer);
+        document.getElementById('secure-state').textContent = 'Disconnected — reconnect manually';
         camStream.removeAttribute("src");
         camStream.alt = "Camera disconnected";
         elConn.textContent = "DISCONNECTED";
@@ -126,13 +167,46 @@ function connectWebSocket() {
         isDraggingJoy = false;
         joyKnob.style.top = '50px';
         joyKnob.style.left = '50px';
-        setTimeout(connectWebSocket, 2000);
+        // Never reconnect or reacquire control automatically.
     };
 
     ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
 
+        if (data.type === 'authentication') {
+            authenticated = data.success === true && data.role === 'operator';
+            isConnected = authenticated;
+            elConn.textContent = authenticated ? 'AUTHENTICATED' : 'AUTH FAILED';
+            elConn.className = authenticated ? 'status-badge ok' : 'status-badge error';
+            if (!authenticated) ws.close();
+            return;
+        }
+        if (!authenticated) return;
+        if (data.type === 'command_response') {
+            if (data.action === 'acquire_control' && data.success) {
+                ownsControl = true;
+                clearInterval(renewTimer);
+                renewTimer = setInterval(() => {
+                    if (pendingRenew || performance.now()-lastTelemetryAt > 1500) { ws.close(); return; }
+                    sendCommand({action:'renew_control'});
+                }, 1000);
+            }
+            if (data.action === 'renew_control' && data.request_id === pendingRenew) {
+                pendingRenew = null;
+                if (!data.success) ws.close();
+                return;
+            }
+            if (data.action === 'release_control') {
+                ownsControl = false; clearInterval(renewTimer); ws.close();
+            }
+        }
         if (data.type === "telemetry") {
+            latestTelemetry = data; lastTelemetryAt = performance.now();
+            const g = data.motion_guard || {};
+            document.getElementById('secure-state').textContent =
+                (ownsControl ? 'CONTROL OWNED' : 'READ ONLY') + ' | Policy: ' + (data.map_policy_ready?'approved':'pending') +
+                ' | Guard: ' + (!g.fresh?'stale':g.latched?'latched ('+g.reason+')':'reset') +
+                ' | ' + (motionReady()?'MOTION READY':'MOTION INHIBITED');
             updateTelemetry(data);
         } else if (data.type === "map") {
             mapData = data;
@@ -242,10 +316,10 @@ function updateTelemetry(data) {
     const navigation = data.navigation || {state: 'UNKNOWN', message: ''};
     document.getElementById('navigation-status').textContent = `NAVIGATION: ${navigation.state}${navigation.message ? ` — ${navigation.message}` : ''}${Number.isFinite(navigation.xyz_error_m)?` · ${navigation.verification_source||'XYZ'} error ${navigation.xyz_error_m.toFixed(3)} m`:''}`;
     document.getElementById('btn-start-mission').disabled =
-        !isConnected || m.state !== 'READY' || mode !== 'AUTO' || estopActive || !nav2Ready || !poseValid;
+        !motionReady() || m.state !== 'READY' || mode !== 'AUTO' || estopActive || !nav2Ready || !poseValid;
 
     document.getElementById('btn-pause-mission').disabled = !isConnected || m.state !== 'RUNNING';
-    document.getElementById('btn-resume-mission').disabled = !isConnected || m.state !== 'PAUSED' || mode !== 'AUTO' || estopActive || !nav2Ready || !poseValid;
+    document.getElementById('btn-resume-mission').disabled = !motionReady() || m.state !== 'PAUSED' || mode !== 'AUTO' || estopActive || !nav2Ready || !poseValid;
     // Geofence
     const gf = data.geofence;
     geofencePolygon = gf.enabled ? gf.polygon : [];
