@@ -1,7 +1,7 @@
 name: Industrial integration offline checks
 on:
   push:
-    branches: [feat/industrial-api-integration]
+    branches: [feat/industrial-api-integration, feat/physical-deployment-hardening]
   pull_request:
   workflow_dispatch:
 permissions:

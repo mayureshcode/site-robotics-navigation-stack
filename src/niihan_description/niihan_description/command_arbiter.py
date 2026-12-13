@@ -21,7 +21,8 @@ class CommandArbiter(Node):
 
         self.cmd_pub = self.create_publisher(Twist, '/niihan/cmd_vel', 10)
 
-        self.estop_active = False
+        self.declare_parameter('require_estop_state', False)
+        self.estop_active = bool(self.get_parameter('require_estop_state').value)
         self._watchdog_clock = Clock(clock_type=ClockType.STEADY_TIME)
 
         self.create_subscription(

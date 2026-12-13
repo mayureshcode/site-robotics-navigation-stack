@@ -19,6 +19,7 @@ def stack(context):
     arg=lambda name: LaunchConfiguration(name).perform(context)
     sim=arg('use_sim_time').lower()=='true'
     industrial=arg('industrial_mode').lower()=='true'
+    hardened=industrial
     if industrial and (arg('dashboard').lower()!='true' or not os.environ.get('NIIHAN_API_SECURITY_CONFIG') or not os.environ.get('NIIHAN_API_STATE_DIR')):
         raise ValueError('Industrial preview requires secured dashboard and persistent API state')
     scan_topic=arg('navigation_scan_topic')
@@ -76,15 +77,15 @@ def stack(context):
             node('niihan_slam','tf_filter','lio_tf_filter',[{'mapping':mode=='mapping'}]),
             node('niihan_slam','map_bridge','slam_map_bridge',[{'mapping':mode=='mapping','output_directory':str(directory),'map_file':str(map_file or ''),'environment_id':env,'require_map_context':industrial}]),
             node('niihan_bringup','sensor_adapter','sensor_adapter',[{'cloud_topic':arg('cloud_topic'),'gravity_aligned_height':True,'scan_frame':'base_nav','relay_camera':False}]),
-            node('niihan_description','command_arbiter','command_arbiter',remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
-            node('niihan_bringup','health_supervisor','health_supervisor'),
+            node('niihan_description','command_arbiter','command_arbiter',[{'require_estop_state':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
+            node('niihan_bringup','health_supervisor','health_supervisor',[{'hardened_mode':hardened,'require_cliff':hardened and not sim,'require_safety_input':hardened and not sim}]),
             # Hard-coded false until physical safety and closed-loop validation are approved.
-            node('niihan_bringup','motion_gateway','motion_gateway',[{'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
+            node('niihan_bringup','motion_gateway','motion_gateway',[{'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial,'hardened_mode':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(str(desc/'launch'/'niihan_navigation.launch.py')),launch_arguments={'use_sim_time':str(sim).lower(),'autostart':arg('nav2_autostart'),'params_file':str(generated),'bt_xml':str(share/'config'/'navigate_to_pose_position_jazzy.xml')}.items())]
         if mode=='localization':
             nodes.append(node('niihan_slam','saved_localizer','saved_map_localizer',[{'map_file':str(map_file),'initial_x':float(arg('initial_x')),'initial_y':float(arg('initial_y')),'initial_yaw':float(arg('initial_yaw')),'cloud_topic':arg('cloud_topic')}]))
         if arg('dashboard').lower()=='true':
-            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':industrial and sim}]))
+            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened}]))
         print('NAVIGATION INTEGRATION PREVIEW: physical drive disabled; no motor command topic exposed.',flush=True)
         return nodes
     except Exception:

@@ -120,16 +120,20 @@ class ROSBridgeNode(Node):
         self._map_transition_blocked = False
         self.speed_zones = []
         self.declare_parameter("require_map_policy", False)
+        self.declare_parameter("hardened_mode", False)
+        self.hardened=bool(self.get_parameter("hardened_mode").value)
+        self._motion_intent=False
         self.declare_parameter("obstacle_hold_enabled", False)
         self.declare_parameter("obstacle_hold_timeout_s", 60.0)
         self.declare_parameter("obstacle_clear_dwell_s", 1.0)
-        if self.get_parameter("obstacle_hold_enabled").value and not self.get_parameter("use_sim_time").value:
-            raise ValueError("Automatic obstacle resume is restricted to simulation pending commissioning")
+        if self.get_parameter("obstacle_hold_enabled").value and (self.hardened or not self.get_parameter("use_sim_time").value):
+            raise ValueError("Automatic obstacle resume is disabled in the hardened profile; legacy simulation only")
         self._obstacle_action = None
         self._obstacle_clear_since = None
         self._api_lease_active = False
         self._api_lease_time = -math.inf
         self.api_permission_pub = self.create_publisher(Bool, "/niihan/api/control_permitted", 10)
+        self.intent_pub = self.create_publisher(Bool, "/niihan/api/motion_intent", 10)
         self.speed_policy_pub = self.create_publisher(String, "/niihan/api/speed_policy", 10)
         self.declare_parameter("robot_serial", "")
         self.declare_parameter("board_id", "")
@@ -482,6 +486,15 @@ class ROSBridgeNode(Node):
         self._api_lease_time = time.monotonic()
         holding = self._active_navigation is not None and self._active_navigation.get("obstacle_hold") is not None
         ready = bool(leased and self._policy_ready() and not holding)
+        if self.hardened:
+            ready = bool(leased and self._policy_ready() and not self.safety_manager.estop_active
+                         and self.pose_valid and self.check_nav2())
+            op=self._active_navigation
+            manual=self.safety_manager.mode=="MANUAL" and self.safety_manager.can_move() and op is None
+            auto=(self.safety_manager.mode=="AUTO" and op is not None and not any(op.get(key) for key in
+                  ("paused","pausing","cancelling","arrival_pending","capture_pending")) and not holding)
+            self._motion_intent=bool(ready and (manual or auto))
+            self.intent_pub.publish(Bool(data=self._motion_intent))
         self.api_permission_pub.publish(Bool(data=ready))
         if ready:
             self.speed_policy_pub.publish(String(data=json.dumps(
@@ -496,6 +509,8 @@ class ROSBridgeNode(Node):
         else:
             self._obstacle_clear_since = None
         self._obstacle_action = action
+        if self.hardened and action == 1 and not self.safety_manager.estop_active:
+            self._trigger_estop("Critical obstacle: explicit operator review and reset required.")
 
     @synchronized
     def alignment_callback(self, msg):
@@ -650,7 +665,7 @@ class ROSBridgeNode(Node):
         if not self.safety_manager.estop_active:
             if self._requires_map_policy() and not self._policy_ready():
                 self._trigger_estop("Map policy is stale or not approved; motion inhibited.")
-            elif self._active_navigation is not None and self.get_parameter("require_health").value and (
+            elif (self.hardened or self._active_navigation is not None) and self.get_parameter("require_health").value and (
                     now-self._health_received>2.0 or not self.telemetry["hardware_health"].get("ready", False)):
                 self._trigger_estop("Required health lost during navigation.")
             elif not valid and (self._active_navigation is not None or
@@ -816,6 +831,13 @@ class ROSBridgeNode(Node):
             pose = self.telemetry['pose']
             if not self.geofence_manager.is_robot_inside(pose['x'], pose['y'], self.geofence_margin):
                 return self._response(action, False, 'Robot footprint is outside the usable geofence area.')
+            if self.hardened:
+                wheel=self._wheel_motion
+                if (time.monotonic()-self._health_received>2.0 or not self.telemetry['hardware_health'].get('ready')
+                        or not self.check_nav2() or wheel is None or time.monotonic()-self._wheel_received>.5
+                        or math.hypot(wheel['linear_x'],wheel['linear_y'])>.02 or abs(wheel['angular_z'])>.02):
+                    return self._response(action,False,'Fresh health, active Nav2 and stationary wheel feedback required')
+                self.safety_manager.last_command_time=0.0
             self.safety_manager.clear_estop()
             self._publish_estop(False)
         elif action == 'set_mode':

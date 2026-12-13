@@ -12,6 +12,8 @@ from geometry_msgs.msg import Twist
 from sensor_msgs.msg import PointCloud2, LaserScan, Imu, NavSatFix, Image
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, String
+from std_srvs.srv import Trigger
+from .deployment_guard import FaultLatch, fresh, sample_valid, cap_increase, approach_margin
 from tf2_ros import Buffer, TransformListener, TransformException
 from niihan_description.point_cloud_utils import xyz_array
 from .contracts import DriveState, project_scan, enu
@@ -99,6 +101,11 @@ class HealthSupervisor(Node):
         super().__init__('health_supervisor')
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.last = {}
+        self.stamps = {}
+        self.hardened = parameter(self, 'hardened_mode', False)
+        self.require_wheel = self.hardened or parameter(self, 'require_wheel_feedback', False)
+        self.require_safety_input = parameter(self, 'require_safety_input', False)
+        self.safety_ok = False
         self.start = time.monotonic()
         self.timeout = parameter(self, 'sensor_timeout', 1.0)
         self.require_gnss = parameter(self, 'require_gnss', False)
@@ -109,7 +116,12 @@ class HealthSupervisor(Node):
         self.gnss_ok = False
         self.gnss_accepted = False
         self.create_subscription(String,'/niihan/gnss/status',self.gnss_status,10)
-        for topic, kind in [('/odom',Odometry),('/scan',LaserScan),('/niihan/imu/data',Imu),('/niihan/sensors/lidar/points',PointCloud2)]:
+        streams = [('/odom',Odometry),('/scan',LaserScan),('/niihan/imu/data',Imu),('/niihan/sensors/lidar/points',PointCloud2)]
+        if self.require_wheel:
+            streams.append(('/niihan/wheel/odom',Odometry))
+        if self.require_safety_input:
+            self.create_subscription(Bool,'/niihan/safety/drive_permitted',self.safety_input,10)
+        for topic, kind in streams:
             self.create_subscription(kind,topic,lambda msg,t=topic:self.seen(t,msg),qos_profile_sensor_data)
         self.create_subscription(NavSatFix,'/niihan/gnss/fix',self.gnss,qos_profile_sensor_data)
         self.create_subscription(String,'/niihan/gnss/quality',self.gnss_quality,10)
@@ -123,10 +135,13 @@ class HealthSupervisor(Node):
         if isinstance(msg,LaserScan) and not any(math.isfinite(v) and msg.range_min<=v<=msg.range_max for v in msg.ranges):return
         if isinstance(msg,PointCloud2) and (not msg.width or not {'x','y','z'}.issubset({f.name for f in msg.fields})):return
         if isinstance(msg,Imu) and not all(math.isfinite(v) for v in (msg.angular_velocity.x,msg.angular_velocity.y,msg.angular_velocity.z)):return
-        if isinstance(msg,Odometry) and not all(math.isfinite(v) for v in (msg.pose.pose.position.x,msg.pose.pose.position.y,msg.twist.twist.linear.x,msg.twist.twist.angular.z)):return
+        if isinstance(msg,Odometry) and not all(math.isfinite(v) for v in (msg.pose.pose.position.x,msg.pose.pose.position.y,msg.twist.twist.linear.x,msg.twist.twist.linear.y,msg.twist.twist.angular.z)):return
         stamp = msg.header.stamp.sec+msg.header.stamp.nanosec/1e9
         age = self.get_clock().now().nanoseconds/1e9-stamp
         if stamp > 0 and -0.05 <= age <= self.timeout:
+            if self.hardened and not sample_valid(stamp,self.stamps.get(topic,-math.inf),stamp+age,self.timeout):
+                return
+            self.stamps[topic]=stamp
             self.last[topic] = time.monotonic()
 
     def gnss(self,msg):
@@ -146,6 +161,10 @@ class HealthSupervisor(Node):
         self.cliff=msg.data
         self.last['cliff']=time.monotonic()
 
+    def safety_input(self,msg):
+        self.safety_ok=bool(msg.data)
+        self.last['safety_input']=time.monotonic()
+
     def drive_health(self,msg):
         self.drive_ok=msg.data
         self.last['drive']=time.monotonic()
@@ -153,13 +172,16 @@ class HealthSupervisor(Node):
     def check(self):
         now=time.monotonic()
         required=['/odom','/scan','/niihan/imu/data','/niihan/sensors/lidar/points','drive']
+        if self.require_wheel: required.append('/niihan/wheel/odom')
         faults=[t for t in required if now-self.last.get(t,-math.inf)>self.timeout]
+        if self.require_safety_input and (not self.safety_ok or not fresh(now,self.last.get('safety_input',-math.inf),.3)):
+            faults.append('independent_safety_input_unavailable')
         if not self.drive_ok:faults.append('drive_fault')
         if self.require_gnss and (not self.gnss_ok or not self.gnss_accepted or now-self.last.get('gnss_status',-math.inf)>self.timeout or self.quality!='rtk_fixed' or
                                  now-self.last.get('/niihan/gnss/fix',-math.inf)>self.timeout or
                                  now-self.last.get('quality',-math.inf)>self.timeout):
             faults.append('gnss_not_fixed_or_stale')
-        if self.require_cliff and (self.cliff.startswith(('FAULT','UNKNOWN')) or now-self.last.get('cliff',-math.inf)>self.timeout):
+        if self.require_cliff and (self.cliff != 'SAFE' or now-self.last.get('cliff',-math.inf)>self.timeout):
             faults.append('cliff_unavailable')
         permission=Bool();permission.data=not faults;self.allowed.publish(permission)
         status=String();status.data=json.dumps({'ready':not faults,'faults':faults,'gnss_quality':self.quality,
@@ -172,6 +194,14 @@ class MotionGateway(Node):
         super().__init__('motion_gateway')
         self.steady=Clock(clock_type=ClockType.STEADY_TIME)
         self.state=DriveState(enabled=parameter(self,'drive_enabled',False))
+        self.hardened=parameter(self,'hardened_mode',False)
+        # This repository has no commissioned physical driver. Never enable
+        # the hardened gateway for physical motion from an unapproved profile.
+        if self.hardened and self.state.enabled and not self.get_parameter('use_sim_time').value:
+            raise ValueError('Hardened enabled output is simulation-only pending physical commissioning')
+        self.guard=FaultLatch()
+        self.estop_seen=False
+        if self.hardened: self.state.estop=True
         self.permission_time=-math.inf
         self.max_linear=parameter(self,'max_linear_speed',0.3)
         self.max_angular=parameter(self,'max_angular_speed',0.6)
@@ -196,6 +226,24 @@ class MotionGateway(Node):
             self.policy_listener = TransformListener(self.policy_tf,self)
             self.create_subscription(String, "/niihan/api/speed_policy", self.speed_policy, 10)
             self.create_subscription(String, "/niihan/slam/status", self.slam_identity, 10)
+        if self.hardened:
+            if not self.require_lease or not self.require_spatial:
+                raise ValueError("Hardened gateway requires lease and spatial policy")
+            self.intent=False
+            self.intent_time=-math.inf
+            self.wheel_time=-math.inf
+            self.wheel_stamp=-math.inf
+            self.wheel_stationary=False
+            self.last_output=(0.,0.)
+            self.last_tick=time.monotonic()
+            self.linear_accel=parameter(self,'simulation_linear_accel',.3)
+            self.angular_accel=parameter(self,'simulation_angular_accel',.6)
+            if not all(math.isfinite(v) and v>0 for v in (self.linear_accel,self.angular_accel)):
+                raise ValueError("Invalid acceleration envelope")
+            self.create_subscription(Bool,"/niihan/api/motion_intent",self.motion_intent,10)
+            self.create_subscription(Odometry,"/niihan/wheel/odom",self.wheel,qos_profile_sensor_data)
+            self.guard_pub=self.create_publisher(String,"~/guard_status",10)
+            self.create_service(Trigger,"~/reset_fault",self.reset_fault)
         self.pub=self.create_publisher(Twist,'/niihan/drive/cmd_vel',10)
         self.create_subscription(Twist,'/niihan/cmd_vel',self.command,10)
         self.create_subscription(Bool,'/niihan/motion_permitted',self.permission,10)
@@ -208,9 +256,14 @@ class MotionGateway(Node):
     def permission(self,msg):
         self.permission_time=time.monotonic()
         self.state.permitted=msg.data
+        if self.hardened and not msg.data:
+            self.guard.trip('health_permission_lost')
+            self.state.received=-math.inf
 
     def estop(self,msg):
+        self.estop_seen=True
         self.state.estop=msg.data
+        if self.hardened and msg.data: self.guard.trip('software_stop')
         self.state.received=-math.inf
         self.tick()
 
@@ -219,6 +272,7 @@ class MotionGateway(Node):
         if self.lease_ok != bool(msg.data):
             self.state.received=-math.inf
         self.lease_ok=bool(msg.data)
+        if self.hardened and not self.lease_ok: self.guard.trip('control_permission_lost')
 
     def slam_identity(self,msg):
         try:
@@ -260,6 +314,62 @@ class MotionGateway(Node):
         except (TransformException,ValueError):
             return 0.,0.
 
+    def motion_intent(self,msg):
+        if bool(msg.data)!=self.intent:
+            self.state.received=-math.inf
+        self.intent=bool(msg.data)
+        self.intent_time=time.monotonic()
+
+    def wheel(self,msg):
+        now=time.monotonic()
+        stamp=msg.header.stamp.sec+msg.header.stamp.nanosec/1e9
+        v=msg.twist.twist
+        values=(v.linear.x,v.linear.y,v.angular.z)
+        if not all(math.isfinite(x) for x in values):
+            self.wheel_time=-math.inf
+            return
+        if not sample_valid(stamp,self.wheel_stamp,self.get_clock().now().nanoseconds/1e9,.5):
+            return
+        self.wheel_stamp=stamp
+        self.wheel_time=now
+        self.wheel_stationary=math.hypot(*values[:2])<=.02 and abs(values[2])<=.02
+
+    def prerequisites(self,now):
+        return (self.estop_seen and not self.state.estop and self.state.permitted
+                and fresh(now,self.permission_time,.3) and self.lease_ok
+                and fresh(now,self.lease_time,.5) and fresh(now,self.intent_time,.5)
+                and fresh(now,self.wheel_time,.5) and self.spatial_valid(now))
+
+    def reset_fault(self,request,response):
+        now=time.monotonic()
+        ok=self.guard.reset(now,self.prerequisites(now),
+                            self.wheel_stationary and fresh(now,self.wheel_time,.5),
+                            not self.intent)
+        if ok:
+            self.state.received=-math.inf
+            self.last_output=(0.,0.)
+        response.success=ok
+        response.message=("Fault reset; new motion request required" if ok else
+                          "Reset denied: require fresh health, lease, policy, clear stop, stationary wheels and idle intent")
+        return response
+
+    def spatial_valid(self,now):
+        return (self.policy is not None and fresh(now,self.policy_time,.5)
+                and fresh(now,self.map_time,3.) and self.map_id==self.policy[0]
+                and self.policy_pose(now) is not None)
+
+    def policy_pose(self,now):
+        try:
+            tf=self.policy_tf.lookup_transform("map","base_footprint",rclpy.time.Time())
+            stamp=tf.header.stamp.sec+tf.header.stamp.nanosec/1e9
+            age=self.get_clock().now().nanoseconds/1e9-stamp
+            p=tf.transform.translation
+            if stamp>0 and -.1<=age<=.5 and all(math.isfinite(v) for v in (p.x,p.y)):
+                return p.x,p.y
+        except (TransformException,ValueError):
+            pass
+        return None
+
     def tick(self):
         now=time.monotonic()
         if now-self.permission_time>0.3:self.state.permitted=False
@@ -269,9 +379,24 @@ class MotionGateway(Node):
         max_linear,max_angular=self.spatial_limits(now)
         if self.require_spatial and max_linear==0 and max_angular==0:
             self.state.received=-math.inf
+        linear=max(-max_linear,min(max_linear,linear))
+        angular=max(-max_angular,min(max_angular,angular))
+        if self.hardened:
+            allowed=self.guard.permits(now,self.state.received,self.prerequisites(now),self.intent)
+            if not allowed:
+                linear=angular=0.
+                self.state.received=-math.inf
+            dt=max(0.,now-self.last_tick)
+            linear=cap_increase(self.last_output[0],linear,self.linear_accel,dt)
+            angular=cap_increase(self.last_output[1],angular,self.angular_accel,dt)
+            self.last_output=(linear,angular)
+            self.last_tick=now
+            self.guard_pub.publish(String(data=json.dumps({"latched":self.guard.latched,
+                "reason":self.guard.reason,"intent":self.intent,"enabled":self.state.enabled,
+                "prerequisites":self.prerequisites(now),"command":[linear,angular]})))
         msg=Twist()
-        msg.linear.x=max(-max_linear,min(max_linear,linear))
-        msg.angular.z=max(-max_angular,min(max_angular,angular))
+        msg.linear.x=linear
+        msg.angular.z=angular
         self.pub.publish(msg)
 
 
