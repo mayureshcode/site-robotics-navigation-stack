@@ -1,0 +1,22 @@
+name: Industrial integration offline checks
+on:
+  push:
+    branches: [feat/industrial-api-integration]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install offline test requirements
+        run: sudo apt-get update && sudo apt-get install -y python3-pytest python3-numpy python3-scipy python3-yaml
+      - name: Source syntax and contract regression
+        run: PATH=/usr/bin:/bin bash scripts/verify_offline.sh
+      - name: Check shell syntax
+        run: find scripts -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+      - name: Check utility syntax
+        run: python3 -m py_compile scripts/create_api_credentials.py scripts/check_industrial_api.py
