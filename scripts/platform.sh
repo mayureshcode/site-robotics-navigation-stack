@@ -4,8 +4,8 @@ niihan_select_platform() {
   local release_file="${1:-/etc/os-release}" architecture="${2:-$(uname -m)}"
   local ID VERSION_ID
   source "$release_file"
-  [[ "$ID" == ubuntu && "$architecture" == x86_64 ]] || {
-    echo 'Supported targets: Ubuntu 22.04/Humble and Ubuntu 24.04/Jazzy on amd64.' >&2;return 1;
+  [[ "$ID" == ubuntu && ( "$architecture" == x86_64 || "$architecture" == aarch64 ) ]] || {
+    echo 'Supported targets: Ubuntu 22.04/Humble and Ubuntu 24.04/Jazzy on amd64 or arm64.' >&2;return 1;
   }
   case "$VERSION_ID" in
     22.04) NIIHAN_ROS_DISTRO=humble;NIIHAN_UBUNTU_CODENAME=jammy;NIIHAN_GZ_BRIDGE=ros-humble-ros-gzharmonic;;
