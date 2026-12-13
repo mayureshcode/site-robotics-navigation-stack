@@ -80,3 +80,7 @@ Gazebo, simulation worlds, standalone validation adapters, legacy STM32 firmware
 ## Provenance and licensing
 
 See [SOURCE_PROVENANCE.json](SOURCE_PROVENANCE.json), [dependencies.repos](dependencies.repos) and the original [LICENSE](LICENSE) for source revision, GLIM pins and license. GTSAM and gtsam_points pins are recorded separately. No formal release or deployment approval until applicable release gates pass.
+
+## Industrial API integration candidate
+
+See [industrial integration contract and launch guide](docs/INDUSTRIAL_API_INTEGRATION.md). The feature branch adds client API extensions, map-bound persistence, control lease and optional spatial gateway limits. These changes are not part of the earlier simulation-tested checkpoint; run fresh acceptance tests. Physical preview output remains disabled.

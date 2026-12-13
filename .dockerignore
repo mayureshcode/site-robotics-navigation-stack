@@ -1,0 +1,16 @@
+.git
+.deps
+.binary
+.runtime
+build
+install
+log
+**/__pycache__
+**/.pytest_cache
+**/*.mcap
+**/*.db3
+**/*.npz
+**/*.token
+**/security.json
+**/*.sqlite*
+.env

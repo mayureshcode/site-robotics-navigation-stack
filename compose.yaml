@@ -1,0 +1,15 @@
+services:
+  navigation-preview:
+    build: .
+    image: niihan-navigation-jazzy:integration
+    network_mode: host
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-190}"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+    volumes:
+      - "${SITE_CONFIG_DIR:?Set SITE_CONFIG_DIR with calibrated config, identity and digest file}:/config:ro"
+      - "${NIIHAN_DATA_DIR:?Set NIIHAN_DATA_DIR owned by uid 10001}:/data"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    restart: "no"

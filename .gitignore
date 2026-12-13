@@ -42,3 +42,9 @@ __pycache__/
 .env.*
 *.pem
 *.key
+
+# Integration credentials and local operator state
+*.token
+security.json
+*.sqlite*
+.env
