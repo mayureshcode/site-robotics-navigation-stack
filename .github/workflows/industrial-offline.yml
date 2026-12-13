@@ -20,3 +20,5 @@ jobs:
         run: find scripts -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
       - name: Check utility syntax
         run: python3 -m py_compile scripts/create_api_credentials.py scripts/check_industrial_api.py scripts/simulation_api_console.py
+      - name: Check dashboard JavaScript syntax
+        run: node --check src/niihan_dashboard/web/js/dashboard.js
