@@ -41,6 +41,18 @@ class DashboardServer:
         if self.security and self.security.expired():
             self.stop_owner(self.security.owner)
 
+    async def lease_watchdog(self):
+        # Separate from telemetry writes; if this process hangs, the gateway's
+        # steady-clock heartbeat watchdog must independently inhibit motion.
+        try:
+            while True:
+                self.expire_owner()
+                active = self.security.owner is not None and self.security.owns(self.security.owner)
+                self.ros_node.publish_api_permission(active)
+                await asyncio.sleep(.1)
+        finally:
+            self.ros_node.publish_api_permission(False)
+
     def secured_command(self, cmd, principal, role, connection):
         if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
             return {"type": "command_response", "success": False, "message": "Invalid command"}
@@ -202,8 +214,23 @@ def serve_static(directory, port=8080, bind_host="127.0.0.1"):
 
 async def run_websocket_server(dashboard_server, stop_event, bind_host="127.0.0.1"):
     print(f"Starting WebSocket server on ws://{bind_host}:8081")
-    async with websockets.serve(dashboard_server.ws_handler, bind_host, 8081):
-        await stop_event.wait()
+    watchdog = asyncio.create_task(dashboard_server.lease_watchdog()) if dashboard_server.security else None
+    try:
+        async with websockets.serve(dashboard_server.ws_handler, bind_host, 8081, max_size=262144):
+            if watchdog:
+                stopping = asyncio.create_task(stop_event.wait())
+                done, pending = await asyncio.wait([watchdog, stopping], return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                if watchdog in done:
+                    watchdog.result()
+            else:
+                await stop_event.wait()
+    finally:
+        if watchdog:
+            watchdog.cancel()
+            await asyncio.gather(watchdog, return_exceptions=True)
 
 def main(args=None):
     rclpy.init(args=args)
@@ -215,7 +242,8 @@ def main(args=None):
     dashboard_server.configure_security(bind_host)
     if dashboard_server.security:
         from rclpy.parameter import Parameter
-        results = ros_node.set_parameters([Parameter("require_health", value=True)])
+        results = ros_node.set_parameters([Parameter("require_health", value=True),
+                                           Parameter("require_map_policy", value=True)])
         if not all(result.successful for result in results):
             raise RuntimeError("Cannot enable health gate")
         ros_node.process_command({"action": "estop"})

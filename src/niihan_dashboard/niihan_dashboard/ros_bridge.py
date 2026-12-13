@@ -31,6 +31,7 @@ from niihan_dashboard.safety_manager import SafetyManager
 from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
 from niihan_dashboard.industrial_api import MissionStore, battery_payload
+from niihan_bringup.spatial_policy import validate_zones
 
 
 def synchronized(method):
@@ -114,6 +115,13 @@ class ROSBridgeNode(Node):
         self._slam_identity = None
         self._slam_received = -math.inf
         self._map_seen_identity = None
+        self._map_received = -math.inf
+        self._policy_map_id = None
+        self._map_transition_blocked = False
+        self.speed_zones = []
+        self.declare_parameter("require_map_policy", False)
+        self.api_permission_pub = self.create_publisher(Bool, "/niihan/api/control_permitted", 10)
+        self.speed_policy_pub = self.create_publisher(String, "/niihan/api/speed_policy", 10)
         self.declare_parameter("robot_serial", "")
         self.declare_parameter("board_id", "")
         self.declare_parameter("front_camera_height_m", -1.0)
@@ -363,12 +371,10 @@ class ROSBridgeNode(Node):
                 self.map_data = None
                 self._map_info = None
                 self._map_geometry = None
-                # Do not carry route or operating boundary into a different coordinate system.
-                # E-stop remains asserted; operator must explicitly configure the new site.
-                self.mission_manager.cancel_mission()
-                self.mission_manager.clear_mission()
-                self.geofence_manager.clear_geofence()
-                self.geofence_manager.set_no_go_zones([])
+                # Keep the old mission until asynchronous cancellation finishes.
+                # Do not silently remove restrictions or authorize a new coordinate frame.
+                self._policy_map_id = None
+                self._map_transition_blocked = True
             self._slam_identity = identity
             self._slam_received = time.monotonic()
             self.telemetry['slam'] = status
@@ -402,6 +408,7 @@ class ROSBridgeNode(Node):
         _, _, yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
         self.map_generation += 1
         self._map_seen_identity = self._slam_identity
+        self._map_received = time.monotonic()
         self.map_data = {'type': 'map', 'frame_id': msg.header.frame_id,
                          'revision': self.map_generation, 'map_id': self._map_seen_identity,
                          'width': msg.info.width, 'height': msg.info.height,
@@ -433,10 +440,26 @@ class ROSBridgeNode(Node):
         self.filter_info_pub.publish(info)
 
     def _active_map_id(self):
-        if (time.monotonic() - self._slam_received <= 3.0 and self._map_info is not None
+        if (time.monotonic() - self._slam_received <= 3.0 and time.monotonic() - self._map_received <= 3.0
+                and self._map_info is not None
                 and self._map_seen_identity == self._slam_identity):
             return self._slam_identity
         return None
+
+    def _requires_map_policy(self):
+        return self._map_transition_blocked or bool(self.get_parameter("require_map_policy").value)
+
+    def _policy_ready(self):
+        map_id = self._active_map_id()
+        return bool(map_id and self._policy_map_id == map_id and not self._map_transition_blocked)
+
+    @synchronized
+    def publish_api_permission(self, leased):
+        ready = bool(leased and self._policy_ready())
+        self.api_permission_pub.publish(Bool(data=ready))
+        if ready:
+            self.speed_policy_pub.publish(String(data=json.dumps(
+                {"map_id": self._policy_map_id, "zones": self.speed_zones}, allow_nan=False)))
 
     @synchronized
     def battery_callback(self, msg):
@@ -550,7 +573,9 @@ class ROSBridgeNode(Node):
         if getattr(self,'rtk_goal_verification',False) and self._active_navigation and not self._rtk_ready():
             self._trigger_estop('Fresh, calibrated RTK-fixed position lost; navigation stopped.')
         if not self.safety_manager.estop_active:
-            if not valid and (self._active_navigation is not None or
+            if self._requires_map_policy() and not self._policy_ready():
+                self._trigger_estop("Map policy is stale or not approved; motion inhibited.")
+            elif not valid and (self._active_navigation is not None or
                               (self.geofence_manager.enabled and self.safety_manager.can_move())):
                 self._trigger_estop('Localization unavailable or stale. Navigation stopped.')
             elif valid and not self.geofence_manager.is_robot_inside(pose['x'], pose['y'], self.geofence_margin):
@@ -586,15 +611,54 @@ class ROSBridgeNode(Node):
             if not self._active_map_id():
                 return self._response(action, False, "Fresh map identity unavailable")
             return copy.deepcopy(self.map_data)
-        if action in ("save_mission", "load_mission", "set_no_go_zones"):
+        if self._requires_map_policy():
+            if action in ("clear_estop", "joystick", "nav_goal", "start_mission", "resume_mission"):
+                if not self._policy_ready() or data.get("map_id") != self._active_map_id():
+                    return self._response(action, False, "Confirm the active map policy and include map_id")
+            if action in ("set_geofence", "clear_geofence", "add_waypoint", "update_waypoint",
+                          "delete_waypoint", "reorder_waypoint", "clear_mission", "write_mission"):
+                if not self._active_map_id() or data.get("map_id") != self._active_map_id():
+                    return self._response(action, False, "Command map_id must match the active map")
+            if action in ("set_geofence", "clear_geofence") and not self.safety_manager.estop_active:
+                return self._response(action, False, "Assert software stop before policy editing")
+        if action in ("save_mission", "load_mission", "set_no_go_zones", "set_speed_zones",
+                      "confirm_map_policy", "reset_map_policy"):
             if self._active_navigation is not None:
                 return self._response(action, False, "Cancel navigation before editing stored plans")
             map_id = self._active_map_id()
             if not map_id or data.get("map_id") != map_id:
                 return self._response(action, False, "Command map_id must match the fresh active map")
-            if action == "save_mission":
+            if action != "save_mission" and not self.safety_manager.estop_active:
+                return self._response(action, False, "Assert software stop before policy editing")
+            if action == "confirm_map_policy":
+                if self._map_transition_blocked:
+                    return self._response(action, False, "Reset or restore the map policy before confirmation")
+                if not self.geofence_manager.enabled or not self.geofence_manager.polygon:
+                    return self._response(action, False, "An approved site boundary is required")
+                if not self._update_pose_from_tf():
+                    return self._response(action, False, "Fresh map pose required")
+                valid, message = self.geofence_manager.is_valid_mission(
+                    self.mission_manager.waypoints, self.telemetry["pose"], self.geofence_margin)
+                if not valid:
+                    return self._response(action, False, message)
+                self._publish_keepout()
+                self._policy_map_id = map_id
+                return self._response(action, True, "Map policy confirmed; clear stop explicitly")
+            if action == "reset_map_policy":
+                self.mission_manager.cancel_mission()
+                self.mission_manager.clear_mission()
+                self.geofence_manager.clear_geofence()
+                self.geofence_manager.set_no_go_zones([])
+                self.speed_zones = []
+                self._policy_map_id = None
+                self._map_transition_blocked = False
+                self._publish_keepout()
+            elif action == "save_mission":
+                if self._map_transition_blocked:
+                    return self._response(action, False, "Cannot save an old map's plan under a new map ID")
                 self.mission_store.save(data.get("name"), map_id,
-                    copy.deepcopy(self.mission_manager.waypoints), self.geofence_manager.get_status())
+                    copy.deepcopy(self.mission_manager.waypoints),
+                    {**self.geofence_manager.get_status(), "speed_zones": self.speed_zones})
             elif action == "load_mission":
                 record = self.mission_store.load(data.get("name"), map_id)
                 fence = GeofenceManager()
@@ -610,12 +674,20 @@ class ROSBridgeNode(Node):
                 valid, message = fence.is_valid_mission(mission.waypoints, margin=self.geofence_margin)
                 if not valid:
                     raise ValueError(message)
+                speed_zones = validate_zones(record["geofence"].get("speed_zones", []))
                 self.geofence_manager = fence
                 self.safety_manager.geofence_manager = fence
                 self.mission_manager = mission
+                self.speed_zones = speed_zones
+                self._policy_map_id = None
+                self._map_transition_blocked = False
                 self._publish_keepout()
+            elif action == "set_speed_zones":
+                self.speed_zones = validate_zones(data.get("zones"))
+                self._policy_map_id = None
             else:
                 self.geofence_manager.set_no_go_zones(data.get("polygons"))
+                self._policy_map_id = None
                 self._publish_keepout()
                 if self.mission_manager.state == "READY":
                     self.mission_manager._edited()
@@ -698,6 +770,7 @@ class ROSBridgeNode(Node):
                     return self._response(action, False, message)
             else:
                 self.geofence_manager.clear_geofence()
+            self._policy_map_id = None
             self._publish_keepout()
             if self.mission_manager.state == 'READY':
                 self.mission_manager._edited()
@@ -706,6 +779,8 @@ class ROSBridgeNode(Node):
         return self._response(action, True, action.replace('_', ' ').capitalize() + ' applied.')
 
     def _can_start_navigation(self, targets, resuming=False):
+        if self._requires_map_policy() and not self._policy_ready():
+            return False, "Map policy is not approved"
         if getattr(self,'rtk_goal_verification',False) and not self._rtk_ready():
             return False, 'Fresh calibrated RTK-fixed position is required.'
         if not self.safety_manager.validate_auto_command():
@@ -946,7 +1021,8 @@ class ROSBridgeNode(Node):
         return json.dumps({'type': 'telemetry', 'timestamp': self.get_clock().now().nanoseconds / 1e9,
                            'pose': self.telemetry['pose'], 'pose_valid': self.pose_valid,
                            'battery': self._battery_status(), 'robot_info': self._robot_info(),
-                           'map_id': self._active_map_id(),
+                           'map_id': self._active_map_id(), 'map_policy_ready': self._policy_ready(),
+                           'speed_zones': self.speed_zones, 'map_transition_blocked': self._map_transition_blocked,
                            'velocity': self.telemetry['velocity'], 'mode': self.safety_manager.mode,
                            'estop': self.safety_manager.estop_active, 'mission': self.mission_manager.get_status(),
                            'geofence': self.geofence_manager.get_status(), 'localization': self.telemetry['localization'],

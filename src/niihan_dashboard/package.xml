@@ -10,6 +10,7 @@
   <buildtool_depend>python3-setuptools</buildtool_depend>
   <test_depend>python3-pytest</test_depend>
   <depend>rclpy</depend>
+  <exec_depend>niihan_bringup</exec_depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>

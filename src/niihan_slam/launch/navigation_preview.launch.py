@@ -18,6 +18,9 @@ from niihan_slam.map_store import current_map, environment_directory
 def stack(context):
     arg=lambda name: LaunchConfiguration(name).perform(context)
     sim=arg('use_sim_time').lower()=='true'
+    industrial=arg('industrial_mode').lower()=='true'
+    if industrial and (arg('dashboard').lower()!='true' or not os.environ.get('NIIHAN_API_SECURITY_CONFIG') or not os.environ.get('NIIHAN_API_STATE_DIR')):
+        raise ValueError('Industrial preview requires secured dashboard and persistent API state')
     scan_topic=arg('navigation_scan_topic')
     if not scan_topic.startswith('/'):
         raise ValueError('Use an absolute scan topic')
@@ -75,7 +78,7 @@ def stack(context):
             node('niihan_description','command_arbiter','command_arbiter',remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
             node('niihan_bringup','health_supervisor','health_supervisor'),
             # Hard-coded false until physical safety and closed-loop validation are approved.
-            node('niihan_bringup','motion_gateway','motion_gateway',[{'drive_enabled':False}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
+            node('niihan_bringup','motion_gateway','motion_gateway',[{'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(str(desc/'launch'/'niihan_navigation.launch.py')),launch_arguments={'use_sim_time':str(sim).lower(),'autostart':arg('nav2_autostart'),'params_file':str(generated),'bt_xml':str(share/'config'/'navigate_to_pose_position_jazzy.xml')}.items())]
         if mode=='localization':
             nodes.append(node('niihan_slam','saved_localizer','saved_map_localizer',[{'map_file':str(map_file),'initial_x':float(arg('initial_x')),'initial_y':float(arg('initial_y')),'initial_yaw':float(arg('initial_yaw'))}]))
@@ -88,5 +91,5 @@ def stack(context):
 
 
 def generate_launch_description():
-    defaults={'nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false'}
+    defaults={'nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false'}
     return LaunchDescription([DeclareLaunchArgument('glim_config_dir'),DeclareLaunchArgument('site_identity_file')]+[DeclareLaunchArgument(k,default_value=v) for k,v in defaults.items()]+[OpaqueFunction(function=stack)])

@@ -15,6 +15,7 @@ from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformListener, TransformException
 from niihan_description.point_cloud_utils import xyz_array
 from .contracts import DriveState, project_scan, enu
+from .spatial_policy import validate_zones, limits_at
 
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                     reliability=ReliabilityPolicy.RELIABLE)
@@ -174,6 +175,26 @@ class MotionGateway(Node):
         self.permission_time=-math.inf
         self.max_linear=parameter(self,'max_linear_speed',0.3)
         self.max_angular=parameter(self,'max_angular_speed',0.6)
+        if not all(math.isfinite(v) and v > 0 for v in (self.max_linear,self.max_angular)):
+            raise ValueError("Invalid commissioned speed caps")
+        self.require_lease = parameter(self, "require_control_lease", False)
+        self.require_spatial = parameter(self, "require_spatial_policy", False)
+        self.zone_margin = parameter(self, "speed_zone_margin_m", .5)
+        if not math.isfinite(self.zone_margin) or self.zone_margin < 0:
+            raise ValueError("Invalid spatial policy margin")
+        self.lease_time = -math.inf
+        self.lease_ok = False
+        self.policy_time = -math.inf
+        self.policy = None
+        self.map_id = None
+        self.map_time = -math.inf
+        if self.require_lease:
+            self.create_subscription(Bool, "/niihan/api/control_permitted", self.lease, 10)
+        if self.require_spatial:
+            self.policy_tf = Buffer(node=self)
+            self.policy_listener = TransformListener(self.policy_tf,self)
+            self.create_subscription(String, "/niihan/api/speed_policy", self.speed_policy, 10)
+            self.create_subscription(String, "/niihan/slam/status", self.slam_identity, 10)
         self.pub=self.create_publisher(Twist,'/niihan/drive/cmd_vel',10)
         self.create_subscription(Twist,'/niihan/cmd_vel',self.command,10)
         self.create_subscription(Bool,'/niihan/motion_permitted',self.permission,10)
@@ -192,11 +213,61 @@ class MotionGateway(Node):
         self.state.received=-math.inf
         self.tick()
 
+    def lease(self,msg):
+        self.lease_time=time.monotonic()
+        if self.lease_ok != bool(msg.data):
+            self.state.received=-math.inf
+        self.lease_ok=bool(msg.data)
+
+    def slam_identity(self,msg):
+        try:
+            identity=json.loads(msg.data).get("map_id")
+            self.map_id=identity if isinstance(identity,str) and identity else None
+        except (ValueError,TypeError,AttributeError):
+            self.map_id=None
+        self.map_time=time.monotonic()
+
+    def speed_policy(self,msg):
+        try:
+            policy=json.loads(msg.data)
+            identity=policy["map_id"]
+            if not isinstance(identity,str) or not identity:
+                raise ValueError("Map identity unavailable")
+            self.policy=(identity,validate_zones(policy["zones"]))
+            self.policy_time=time.monotonic()
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            self.policy=None
+
+    def spatial_limits(self,now):
+        if not self.require_spatial:
+            return self.max_linear,self.max_angular
+        if (self.policy is None or now-self.policy_time>.5 or now-self.map_time>3.
+                or self.map_id!=self.policy[0]):
+            return 0.,0.
+        try:
+            tf=self.policy_tf.lookup_transform("map","base_footprint",rclpy.time.Time())
+            stamp=tf.header.stamp.sec+tf.header.stamp.nanosec/1e9
+            age=self.get_clock().now().nanoseconds/1e9-stamp
+            if stamp<=0 or not -.1<=age<=.5:
+                return 0.,0.
+            p=tf.transform.translation
+            return limits_at(self.policy[1],p.x,p.y,self.zone_margin,self.max_linear,self.max_angular)
+        except (TransformException,ValueError):
+            return 0.,0.
+
     def tick(self):
         now=time.monotonic()
         if now-self.permission_time>0.3:self.state.permitted=False
+        if self.require_lease and (not self.lease_ok or now-self.lease_time>.5):
+            self.state.received=-math.inf
         linear,angular=self.state.output(now)
-        msg=Twist();msg.linear.x=max(-self.max_linear,min(self.max_linear,linear));msg.angular.z=max(-self.max_angular,min(self.max_angular,angular));self.pub.publish(msg)
+        max_linear,max_angular=self.spatial_limits(now)
+        if self.require_spatial and max_linear==0 and max_angular==0:
+            self.state.received=-math.inf
+        msg=Twist()
+        msg.linear.x=max(-max_linear,min(max_linear,linear))
+        msg.angular.z=max(-max_angular,min(max_angular,angular))
+        self.pub.publish(msg)
 
 
 class GnssMonitor(Node):
