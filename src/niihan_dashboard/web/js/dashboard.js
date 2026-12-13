@@ -5,6 +5,7 @@ let estopActive = true;
 let authenticated = false, ownsControl = false, renewTimer = null, latestTelemetry = null, pendingRenew = null;
 const readOnlyActions = new Set(['get_map','get_robot_info','get_capture','get_gps_alignment']);
 let nav2Ready = false;
+let simulationOperator = false;
 
 // DOM Elements
 const elConn = document.getElementById('conn-status');
@@ -74,14 +75,14 @@ window.addEventListener('load', () => {
     document.getElementById('btn-fit-map').addEventListener('click', () => viewer2d.fitMap());
     const panel = document.createElement('section');
     panel.style.cssText = 'padding:10px;background:#202936;color:white;display:flex;flex-wrap:wrap;gap:8px;align-items:center';
-    panel.innerHTML = '<strong>SECURED OPERATOR</strong><input id="operator-token" type="password" autocomplete="off" placeholder="Operator token"><button id="secure-connect">Connect / authenticate</button><button id="secure-acquire">Acquire control</button><button id="secure-release">Release control</button><button id="secure-confirm">Approve map policy</button><button id="secure-reset">Reset simulation guard</button><span id="secure-state">Disconnected</span>';
+    panel.innerHTML = '<strong>SECURED SESSION</strong><select id="secure-principal"><option value="operator">Simulation operator</option><option value="observer">Read-only observer</option></select><input id="operator-token" type="password" autocomplete="off" placeholder="Access token"><button id="secure-connect">Connect / authenticate</button><button id="secure-acquire">Acquire control</button><button id="secure-release">Release control</button><button id="secure-confirm">Approve map policy</button><button id="secure-reset">Reset simulation guard</button><span id="secure-state">Disconnected</span>';
     document.body.prepend(panel);
     document.getElementById('secure-connect').onclick = () => {
         if (ws && ws.readyState !== WebSocket.CLOSED) { showCommandStatus('Disconnect or release the current session first.'); return; }
         const input = document.getElementById('operator-token');
         const token = input.value.trim();
         input.value = '';
-        if (token) connectWebSocket(token);
+        if (token) connectWebSocket(token, document.getElementById('secure-principal').value);
     };
     document.getElementById('secure-acquire').onclick = () => sendCommand({action:'acquire_control'});
     document.getElementById('secure-release').onclick = () => sendCommand({action:'release_control'});
@@ -106,6 +107,9 @@ function sendCommand(command) {
         return false;
     }
     const action = command.action;
+    if (!simulationOperator && !readOnlyActions.has(action)) {
+        showCommandStatus('Read-only hardware validation: commands disabled.'); return false;
+    }
     if (!ownsControl && !readOnlyActions.has(action) && !['acquire_control','estop'].includes(action)) {
         showCommandStatus('Acquire exclusive control first.'); return false;
     }
@@ -131,23 +135,23 @@ function updateGeofenceViews(polygon) {
 
 function motionReady() {
     const t = latestTelemetry, g = t?.motion_guard;
-    return Boolean(authenticated && ownsControl && t && performance.now()-lastTelemetryAt < 1000 &&
+    return Boolean(authenticated && simulationOperator && ownsControl && t && performance.now()-lastTelemetryAt < 1000 &&
         t.slam?.simulation === true && mapData?.map_id === t.map_id && t.pose_valid && t.nav2_ready && !t.estop && t.map_policy_ready &&
         t.hardware_health?.ready && g?.fresh && g.enabled && !g.latched && g.prerequisites);
 }
 let lastTelemetryAt = -Infinity;
-function connectWebSocket(token) {
+function connectWebSocket(token, principal) {
     ws = new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:8081`);
 
     ws.onopen = () => {
-        ws.send(JSON.stringify({action:'authenticate',principal:'operator',token}));
+        ws.send(JSON.stringify({action:'authenticate',principal,token}));
         token = '';
         elConn.textContent = "AUTHENTICATING";
     };
 
     ws.onclose = () => {
         isConnected = false;
-        authenticated = ownsControl = false;
+        authenticated = ownsControl = simulationOperator = false;
         latestTelemetry = null;
         mapData = null;
         interactionMode = 'NONE'; tempPolygon = [];
@@ -180,9 +184,11 @@ function connectWebSocket(token) {
         const data = JSON.parse(event.data);
 
         if (data.type === 'authentication') {
-            authenticated = data.success === true && data.role === 'operator' && data.clock_type === 'simulation';
+            simulationOperator = principal === 'operator' && data.success === true && data.role === 'operator' && data.clock_type === 'simulation';
+            authenticated = simulationOperator || (principal === 'observer' && data.success === true && data.role === 'viewer' && ['simulation','ros_system'].includes(data.clock_type));
+            for (const id of ['secure-acquire','secure-release','secure-confirm','secure-reset']) document.getElementById(id).disabled = !simulationOperator;
             isConnected = authenticated;
-            elConn.textContent = authenticated ? 'AUTHENTICATED' : 'AUTH FAILED';
+            elConn.textContent = authenticated ? (simulationOperator ? 'AUTHENTICATED' : 'OBSERVER CONNECTED') : 'AUTH FAILED';
             elConn.className = authenticated ? 'status-badge ok' : 'status-badge error';
             if (!authenticated) ws.close();
             return;
@@ -249,7 +255,7 @@ function connectWebSocket(token) {
 
 function updateTelemetry(data) {
     const runtimeEl = document.getElementById('runtime-mode');
-    if (runtimeEl) runtimeEl.textContent = (data.slam || {}).simulation === true ? 'SIMULATION' : 'UNKNOWN';
+    if (runtimeEl) runtimeEl.textContent = (data.slam || {}).simulation === true ? 'SIMULATION' : (data.clock_type === 'ros_system' ? 'HARDWARE PREVIEW — DRIVE DISABLED' : 'UNKNOWN');
     const slamEl = document.getElementById('slam-status');
     if (slamEl) slamEl.textContent = 'SLAM: ' + ((data.slam || {}).backend || 'unknown');
     const mapState=document.getElementById('tel-map-state');
