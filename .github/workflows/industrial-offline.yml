@@ -1,7 +1,7 @@
 name: Industrial integration offline checks
 on:
   push:
-    branches: [feat/industrial-api-integration, feat/physical-deployment-hardening]
+    branches: [feat/industrial-api-integration, feat/physical-deployment-hardening, release/raspberry-pi5-integration]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -17,7 +17,7 @@ jobs:
       - name: Source syntax and contract regression
         run: PATH=/usr/bin:/bin bash scripts/verify_offline.sh
       - name: Check shell syntax
-        run: find scripts -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+        run: find scripts deploy/pi5 -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
       - name: Check utility syntax
         run: python3 -m py_compile scripts/create_api_credentials.py scripts/check_industrial_api.py scripts/simulation_api_console.py
       - name: Check dashboard JavaScript syntax
