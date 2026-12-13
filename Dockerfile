@@ -1,8 +1,8 @@
-# CPU-only, amd64 Jazzy integration preview. External I/O and physical commissioning excluded.
+# CPU-only, amd64/arm64 Jazzy integration preview. External I/O and physical commissioning excluded.
 ARG ROS_BASE=ros:jazzy-ros-base-noble
 FROM ${ROS_BASE} AS dependencies
 SHELL ["/bin/bash","-o","pipefail","-c"]
-RUN test "$(dpkg --print-architecture)" = amd64 && \
+RUN case "$(dpkg --print-architecture)" in amd64|arm64) true ;; *) false ;; esac && \
     apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake git pkg-config ca-certificates tini \
       python3-vcstool python3-colcon-common-extensions python3-pytest \
@@ -34,6 +34,8 @@ COPY --from=build /opt/niihan/.deps/jazzy/install/ .deps/jazzy/install/
 COPY scripts/environment.sh scripts/run_industrial_preview.sh scripts/
 RUN groupadd -g 10001 niihan && useradd -u 10001 -g niihan -m niihan && \
     mkdir -p /data /config && chown niihan:niihan /data
+RUN test -f install/share/niihan_dashboard/web/js/dashboard.js
+EXPOSE 8080 8081
 USER 10001:10001
 ENV PYTHONUNBUFFERED=1 NIIHAN_API_STATE_DIR=/data/api NIIHAN_API_SECURITY_CONFIG=/config/security.json
 STOPSIGNAL SIGINT
