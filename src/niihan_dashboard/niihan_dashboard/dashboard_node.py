@@ -9,6 +9,7 @@ import json
 import signal
 import sys
 import uuid
+from std_srvs.srv import Trigger
 from pathlib import Path
 from niihan_dashboard.industrial_api import ControlSession, envelope
 from ament_index_python.packages import get_package_share_directory
@@ -53,7 +54,7 @@ class DashboardServer:
         finally:
             self.ros_node.publish_api_permission(False)
 
-    def secured_command(self, cmd, principal, role, connection):
+    async def secured_command(self, cmd, principal, role, connection):
         if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
             return {"type": "command_response", "success": False, "message": "Invalid command"}
         action = cmd["action"]
@@ -87,6 +88,35 @@ class DashboardServer:
                 result = dict(stopped, request_id=request_id)
             elif not self.security.owns(connection):
                 result = response(False, "Acquire and renew exclusive control first")
+            elif action == "reset_simulation_guard":
+                node = self.ros_node
+                # Never expose a physical reset, or a caller-selected ROS service.
+                if (not node.hardened or not node.get_parameter("use_sim_time").value
+                        or node.get_parameter("guard_status_topic").value != "/simulation_motion_gateway/guard_status"
+                        or not node._policy_ready() or cmd.get("map_id") != node._active_map_id()
+                        or node.safety_manager.estop_active or node._active_navigation is not None):
+                    result = response(False, "Reset requires simulation, approved map, cleared stop and idle navigation")
+                else:
+                    client = node.create_client(Trigger, "/simulation_motion_gateway/reset_fault")
+                    future = None
+                    try:
+                        if not client.service_is_ready():
+                            result = response(False, "Simulation guard service unavailable")
+                        else:
+                            future = client.call_async(Trigger.Request())
+                            deadline = asyncio.get_running_loop().time() + 0.8
+                            while not future.done() and asyncio.get_running_loop().time() < deadline:
+                                await asyncio.sleep(.02)
+                            if not future.done() or not self.security.owns(connection):
+                                node.process_command({"action": "estop"})
+                                result = response(False, "Reset not confirmed; stop asserted")
+                            else:
+                                reply = future.result()
+                                result = response(reply.success, reply.message)
+                    finally:
+                        if future is not None and not future.done():
+                            future.cancel()
+                        node.destroy_client(client)
             else:
                 result = self.ros_node.process_command(cmd)
                 result = dict(result, request_id=request_id) if result else response(True, "Command handled")
@@ -177,7 +207,7 @@ class DashboardServer:
                     if self.ros_node:
                         try:
                             cmd = json.loads(message)
-                            response = (self.secured_command(cmd, principal, role, connection)
+                            response = (await self.secured_command(cmd, principal, role, connection)
                                         if self.security else self.ros_node.process_command(cmd))
                             if response:
                                 await safe_send(json.dumps(response))
