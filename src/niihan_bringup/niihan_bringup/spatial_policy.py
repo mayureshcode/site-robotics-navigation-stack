@@ -64,3 +64,34 @@ def limits_at(zones,x,y,margin,linear_max,angular_max):
             linear_max=min(linear_max,zone["linear_limit_mps"])
             angular_max=min(angular_max,zone["angular_limit_radps"])
     return linear_max,angular_max
+
+
+def validate_operating_area(boundary, exclusions):
+    if not isinstance(exclusions,list) or len(exclusions)>32:
+        raise ValueError("Invalid exclusions")
+    def polygon(value):
+        return validate_zones([{"polygon":value,"linear_limit_mps":0,"angular_limit_radps":0}])[0]["polygon"]
+    return polygon(boundary),[polygon(zone) for zone in exclusions]
+
+def inside_operating_area(area,x,y,margin):
+    if not all(math.isfinite(v) for v in (x,y,margin)) or margin<0:
+        return False
+    def relation(polygon):
+        points=[(p["x"],p["y"]) for p in polygon]
+        inside=False
+        distance=math.inf
+        for i,a in enumerate(points):
+            b=points[(i+1)%len(points)]
+            distance=min(distance,_distance(x,y,a,b))
+            if (a[1]>y)!=(b[1]>y):
+                inside ^= x < a[0]+(y-a[1])*(b[0]-a[0])/(b[1]-a[1])
+        return inside,distance
+    boundary,exclusions=area
+    inside,distance=relation(boundary)
+    if not inside or distance<=margin:
+        return False
+    for zone in exclusions:
+        inside,distance=relation(zone)
+        if inside or distance<=margin:
+            return False
+    return True

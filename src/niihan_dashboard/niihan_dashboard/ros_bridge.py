@@ -31,7 +31,8 @@ from niihan_dashboard.safety_manager import SafetyManager
 from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
 from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec, hold_decision
-from niihan_bringup.spatial_policy import validate_zones
+from niihan_bringup.spatial_policy import validate_zones, validate_operating_area
+from niihan_bringup.deployment_guard import pose_continuous
 
 
 def synchronized(method):
@@ -123,6 +124,11 @@ class ROSBridgeNode(Node):
         self.declare_parameter("hardened_mode", False)
         self.hardened=bool(self.get_parameter("hardened_mode").value)
         self._motion_intent=False
+        self._last_checked_pose=None
+        self._last_checked_stamp=None
+        self._pose_discontinuity=False
+        self._localizer_ok=False
+        self._localizer_received=-math.inf
         self.declare_parameter("obstacle_hold_enabled", False)
         self.declare_parameter("obstacle_hold_timeout_s", 60.0)
         self.declare_parameter("obstacle_clear_dwell_s", 1.0)
@@ -188,6 +194,7 @@ class ROSBridgeNode(Node):
         self.create_subscription(BatteryState, self.get_parameter("battery_topic").value,
                                  self.battery_callback, qos_profile_sensor_data)
         self.create_subscription(String, "/niihan/gnss/alignment", self.alignment_callback, 10)
+        self.create_subscription(String,"/niihan/localizer/status",self.localizer_status,10)
         self.create_subscription(CollisionMonitorState, "/niihan/collision_state", self.collision_callback, 10)
         self.nav_to_pose_client = ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self._nav2_lifecycle = {name:{'client':self.create_client(GetState,'/'+name+'/get_state'), 'active':False, 'received':0., 'requested':0., 'future':None}
@@ -332,6 +339,17 @@ class ROSBridgeNode(Node):
             if not all(math.isfinite(value) for value in values) or sum(v * v for v in values[3:]) < 1e-12:
                 return False
             roll, pitch, yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
+            if self.hardened:
+                current=(translation.x,translation.y,yaw)
+                if self._last_checked_stamp is not None and stamp != self._last_checked_stamp:
+                    dt=stamp-self._last_checked_stamp
+                    if not pose_continuous(self._last_checked_pose,current,dt,.25+.3*max(0.,dt),.3+.6*max(0.,dt)):
+                        self._pose_discontinuity=True
+                self._last_checked_pose=current
+                self._last_checked_stamp=stamp
+                if self._pose_discontinuity:
+                    localization["health"]="POSE_DISCONTINUITY"
+                    return False
             self.telemetry['pose'].update(x=translation.x, y=translation.y, z=translation.z, yaw=yaw,roll=roll,pitch=pitch)
             localization.update(health='OK', confidence=None)
             self.pose_valid = True
@@ -403,6 +421,16 @@ class ROSBridgeNode(Node):
             self.telemetry['slam'] = status
         except (ValueError, TypeError):
             pass
+
+    @synchronized
+    def localizer_status(self,msg):
+        try:
+            data=json.loads(msg.data)
+            self._localizer_ok=(data.get("accepted") is True and
+                math.isfinite(float(data["rmse_m"])) and math.isfinite(float(data["overlap"])))
+            self._localizer_received=time.monotonic()
+        except (ValueError,TypeError,KeyError,AttributeError):
+            self._localizer_ok=False
 
     @synchronized
     def hardware_health_callback(self, msg):
@@ -478,7 +506,8 @@ class ROSBridgeNode(Node):
 
     def _policy_ready(self):
         map_id = self._active_map_id()
-        return bool(map_id and self._policy_map_id == map_id and not self._map_transition_blocked)
+        return bool(map_id and self._policy_map_id == map_id and not self._map_transition_blocked
+                    and not (self.hardened and self._pose_discontinuity))
 
     @synchronized
     def publish_api_permission(self, leased):
@@ -488,7 +517,9 @@ class ROSBridgeNode(Node):
         ready = bool(leased and self._policy_ready() and not holding)
         if self.hardened:
             ready = bool(leased and self._policy_ready() and not self.safety_manager.estop_active
-                         and self.pose_valid and self.check_nav2())
+                         and self.pose_valid and self.check_nav2()
+                         and (self.telemetry["slam"].get("mode")!="saved-map localization" or
+                              (self._localizer_ok and time.monotonic()-self._localizer_received<=1.5)))
             op=self._active_navigation
             manual=self.safety_manager.mode=="MANUAL" and self.safety_manager.can_move() and op is None
             auto=(self.safety_manager.mode=="AUTO" and op is not None and not any(op.get(key) for key in
@@ -498,7 +529,9 @@ class ROSBridgeNode(Node):
         self.api_permission_pub.publish(Bool(data=ready))
         if ready:
             self.speed_policy_pub.publish(String(data=json.dumps(
-                {"map_id": self._policy_map_id, "zones": self.speed_zones}, allow_nan=False)))
+                {"map_id": self._policy_map_id, "zones": self.speed_zones,
+                 "boundary":self.geofence_manager.polygon,
+                 "no_go_zones":[zone.polygon for zone in self.geofence_manager.no_go_zones]}, allow_nan=False)))
 
     @synchronized
     def collision_callback(self, msg):
@@ -668,6 +701,9 @@ class ROSBridgeNode(Node):
             elif (self.hardened or self._active_navigation is not None) and self.get_parameter("require_health").value and (
                     now-self._health_received>2.0 or not self.telemetry["hardware_health"].get("ready", False)):
                 self._trigger_estop("Required health lost during navigation.")
+            elif self.hardened and self.telemetry["slam"].get("mode")=="saved-map localization" and (
+                    not self._localizer_ok or now-self._localizer_received>1.5):
+                self._trigger_estop("Saved-map registration unavailable.")
             elif not valid and (self._active_navigation is not None or
                               (self.geofence_manager.enabled and self.safety_manager.can_move())):
                 self._trigger_estop('Localization unavailable or stale. Navigation stopped.')
@@ -768,6 +804,9 @@ class ROSBridgeNode(Node):
                     self.mission_manager.waypoints, self.telemetry["pose"], self.geofence_margin)
                 if not valid:
                     return self._response(action, False, message)
+                if self.hardened:
+                    validate_operating_area(self.geofence_manager.polygon,
+                        [zone.polygon for zone in self.geofence_manager.no_go_zones])
                 self._publish_keepout()
                 self._policy_map_id = map_id
                 return self._response(action, True, "Map policy confirmed; clear stop explicitly")
@@ -917,6 +956,9 @@ class ROSBridgeNode(Node):
     def _can_start_navigation(self, targets, resuming=False):
         if self._requires_map_policy() and not self._policy_ready():
             return False, "Map policy is not approved"
+        if self.hardened and self.telemetry["slam"].get("mode")=="saved-map localization" and (
+                not self._localizer_ok or time.monotonic()-self._localizer_received>1.5):
+            return False, "Saved-map registration unavailable"
         if self.get_parameter("require_health").value and (time.monotonic() - self._health_received > 2.0
                 or not self.telemetry["hardware_health"].get("ready", False)):
             return False, "Required sensor and drive health unavailable"

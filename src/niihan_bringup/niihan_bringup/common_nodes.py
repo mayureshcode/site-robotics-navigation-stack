@@ -17,7 +17,7 @@ from .deployment_guard import FaultLatch, fresh, sample_valid, cap_increase, app
 from tf2_ros import Buffer, TransformListener, TransformException
 from niihan_description.point_cloud_utils import xyz_array
 from .contracts import DriveState, project_scan, enu
-from .spatial_policy import validate_zones, limits_at
+from .spatial_policy import validate_zones, limits_at, validate_operating_area, inside_operating_area
 
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                     reliability=ReliabilityPolicy.RELIABLE)
@@ -197,7 +197,7 @@ class MotionGateway(Node):
         self.hardened=parameter(self,'hardened_mode',False)
         # This repository has no commissioned physical driver. Never enable
         # the hardened gateway for physical motion from an unapproved profile.
-        if self.hardened and self.state.enabled and not self.get_parameter('use_sim_time').value:
+        if self.state.enabled and not self.get_parameter('use_sim_time').value:
             raise ValueError('Hardened enabled output is simulation-only pending physical commissioning')
         self.guard=FaultLatch()
         self.estop_seen=False
@@ -236,6 +236,13 @@ class MotionGateway(Node):
             self.wheel_stationary=False
             self.last_output=(0.,0.)
             self.last_tick=time.monotonic()
+            self.area=None
+            self.intent_since=-math.inf
+            self.zone_margin=max(self.zone_margin,approach_margin(
+                parameter(self,'simulation_footprint_radius',.45),
+                parameter(self,'simulation_pose_uncertainty',.05),self.max_linear,
+                parameter(self,'simulation_reaction_time',.5),
+                parameter(self,'simulation_braking_deceleration',.5)))
             self.linear_accel=parameter(self,'simulation_linear_accel',.3)
             self.angular_accel=parameter(self,'simulation_angular_accel',.6)
             if not all(math.isfinite(v) and v>0 for v in (self.linear_accel,self.angular_accel)):
@@ -291,7 +298,10 @@ class MotionGateway(Node):
             identity=policy["map_id"]
             if not isinstance(identity,str) or not identity:
                 raise ValueError("Map identity unavailable")
-            self.policy=(identity,validate_zones(policy["zones"]))
+            zones=validate_zones(policy['zones'])
+            if self.hardened:
+                self.area=validate_operating_area(policy['boundary'],policy['no_go_zones'])
+            self.policy=(identity,zones)
             self.policy_raw=msg.data
             self.policy_time=time.monotonic()
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
@@ -317,6 +327,7 @@ class MotionGateway(Node):
     def motion_intent(self,msg):
         if bool(msg.data)!=self.intent:
             self.state.received=-math.inf
+            self.intent_since=time.monotonic()
         self.intent=bool(msg.data)
         self.intent_time=time.monotonic()
 
@@ -354,9 +365,12 @@ class MotionGateway(Node):
         return response
 
     def spatial_valid(self,now):
-        return (self.policy is not None and fresh(now,self.policy_time,.5)
-                and fresh(now,self.map_time,3.) and self.map_id==self.policy[0]
-                and self.policy_pose(now) is not None)
+        if (self.policy is None or not fresh(now,self.policy_time,.5)
+                or not fresh(now,self.map_time,3.) or self.map_id!=self.policy[0]):
+            return False
+        pose=self.policy_pose(now)
+        return (pose is not None and self.area is not None
+                and inside_operating_area(self.area,*pose,self.zone_margin))
 
     def policy_pose(self,now):
         try:
@@ -382,7 +396,10 @@ class MotionGateway(Node):
         linear=max(-max_linear,min(max_linear,linear))
         angular=max(-max_angular,min(max_angular,angular))
         if self.hardened:
-            allowed=self.guard.permits(now,self.state.received,self.prerequisites(now),self.intent)
+            if self.intent and now-self.intent_since>.5 and not fresh(now,self.state.received,self.state.timeout):
+                self.guard.trip("protected_command_timeout")
+            prerequisites=self.prerequisites(now)
+            allowed=self.guard.permits(now,self.state.received,prerequisites,self.intent)
             if not allowed:
                 linear=angular=0.
                 self.state.received=-math.inf
@@ -393,7 +410,7 @@ class MotionGateway(Node):
             self.last_tick=now
             self.guard_pub.publish(String(data=json.dumps({"latched":self.guard.latched,
                 "reason":self.guard.reason,"intent":self.intent,"enabled":self.state.enabled,
-                "prerequisites":self.prerequisites(now),"command":[linear,angular]})))
+                "prerequisites":prerequisites,"command":[linear,angular]})))
         msg=Twist()
         msg.linear.x=linear
         msg.angular.z=angular

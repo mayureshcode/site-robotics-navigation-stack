@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sqlite3
+import shutil
 import time
 import uuid
 from datetime import datetime, timezone
@@ -169,6 +170,8 @@ class CaptureStore:
         capture_id = uuid.uuid4().hex
         record = dict(metadata, capture_id=capture_id, type="capture_done", stored_utc=utc_now())
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if shutil.disk_usage(self.directory).free < 1073741824:
+            raise OSError('Insufficient free space for required evidence')
         pending = self.directory / ("." + capture_id)
         pending.mkdir(mode=0o700)
         try:

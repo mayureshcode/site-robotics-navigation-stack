@@ -222,7 +222,7 @@ async def run_websocket_server(dashboard_server, stop_event, bind_host="127.0.0.
     print(f"Starting WebSocket server on ws://{bind_host}:8081")
     watchdog = asyncio.create_task(dashboard_server.lease_watchdog()) if dashboard_server.security else None
     try:
-        async with websockets.serve(dashboard_server.ws_handler, bind_host, 8081, max_size=262144):
+        async with websockets.serve(dashboard_server.ws_handler, bind_host, 8081, max_size=262144, max_queue=8, ping_interval=10, ping_timeout=10):
             if watchdog:
                 stopping = asyncio.create_task(stop_event.wait())
                 done, pending = await asyncio.wait([watchdog, stopping], return_when=asyncio.FIRST_COMPLETED)

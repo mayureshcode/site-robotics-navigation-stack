@@ -17,3 +17,15 @@ def test_invalid_policy():
         validate_zones([zone(0,2,float("nan"))])
     with pytest.raises(ValueError):
         validate_zones([zone(0,0,.2)])
+
+
+def test_independent_operating_area_margin():
+    from niihan_bringup.spatial_policy import validate_operating_area,inside_operating_area
+    boundary=[{"x":0,"y":0},{"x":10,"y":0},{"x":10,"y":10},{"x":0,"y":10}]
+    hole=[{"x":4,"y":4},{"x":6,"y":4},{"x":6,"y":6},{"x":4,"y":6}]
+    area=validate_operating_area(boundary,[hole])
+    assert inside_operating_area(area,2,2,.5)
+    assert not inside_operating_area(area,.3,2,.5)
+    assert not inside_operating_area(area,3.8,5,.5)
+    assert not inside_operating_area(area,5,5,.5)
+    assert not inside_operating_area(area,11,5,.5)

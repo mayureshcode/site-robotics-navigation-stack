@@ -48,6 +48,7 @@ class MapBridge(Node):
         self.create_subscription(String,'/niihan/trial/status',self.trial,10)
         self.create_timer(1.,self.publish)
         self.autosave_period=float(param('autosave_period',60.))
+        self.declare_parameter('minimum_free_bytes',1073741824)
         if self.mapping and self.autosave_period>0:self.create_timer(self.autosave_period,self.autosave)
     def odom(self,msg):
         try:
@@ -105,6 +106,11 @@ class MapBridge(Node):
             response.success=bool(self.loaded_file and Path(self.loaded_file).is_file());response.message='Existing map retained' if response.success else 'No saved map';return response
         if not self.points:response.success=False;response.message='No estimated map to save';return response
         self.directory.mkdir(parents=True,exist_ok=True)
+        import shutil
+        minimum_free=int(self.get_parameter('minimum_free_bytes').value)
+        if shutil.disk_usage(self.directory).free<minimum_free:
+            self.save_error='Insufficient free storage for map checkpoint'
+            response.success=False;response.message=self.save_error;return response
         path=checkpoint(self.directory,points=np.array(list(self.points.values())),grid=self.grid.data(),resolution=self.grid.resolution,origin=self.grid.origin,ground_z=self.ground,map_id=np.array(self.map_id),environment_id=np.array(self.environment),site_identity_sha256=np.array(self.site_hash))
         import yaml
         data=self.grid.data();image=np.full(data.shape,205,dtype=np.uint8);image[data==0]=254;image[data==100]=0

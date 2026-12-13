@@ -3,12 +3,18 @@ import hashlib,json,os,re,time,uuid
 from pathlib import Path
 import numpy as np
 
+def sync_directory(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
 def atomic_bytes(path,data):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_name('.'+path.name+'.'+uuid.uuid4().hex)
     try:
         with tmp.open('wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
         os.replace(tmp,path)
+        sync_directory(path.parent)
     finally:
         if tmp.exists():tmp.unlink()
 
@@ -28,7 +34,8 @@ def current_map(directory):
     if not pointer.exists():return None
     info=json.loads(pointer.read_text());path=(directory/info['file']).resolve()
     if not path.is_relative_to(directory.resolve()):raise ValueError('Map checkpoint escapes environment directory')
-    if hashlib.sha256(path.read_bytes()).hexdigest()!=info['sha256']:raise ValueError('Saved map checksum mismatch')
+    with path.open('rb') as f:
+        if hashlib.file_digest(f,'sha256').hexdigest()!=info['sha256']:raise ValueError('Saved map checksum mismatch')
     with np.load(path,allow_pickle=False) as saved:
         if not {'points','grid','resolution','origin','ground_z'}<=set(saved.files):raise ValueError('Incomplete map checkpoint')
         if saved['points'].ndim!=2 or saved['points'].shape[1]!=3 or not len(saved['points']):raise ValueError('Invalid saved point cloud')
@@ -38,7 +45,8 @@ def checkpoint(directory,**arrays):
     directory=Path(directory);snap=directory/'checkpoints'/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]+'.npz')
     snap.parent.mkdir(parents=True,exist_ok=True)
     with snap.open('wb') as f:np.savez_compressed(f,**arrays);f.flush();os.fsync(f.fileno())
-    digest=hashlib.sha256(snap.read_bytes()).hexdigest()
+    sync_directory(snap.parent)
+    with snap.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
     atomic_bytes(directory/'current.json',json.dumps({'schema':1,'file':str(snap.relative_to(directory)),'sha256':digest,'saved_at':time.time()}).encode())
     # Compatibility export for tools/evidence; launcher loads the immutable checkpoint.
     atomic_bytes(directory/'map_3d.npz',snap.read_bytes())
