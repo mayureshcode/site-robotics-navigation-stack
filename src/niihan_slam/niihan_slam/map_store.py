@@ -43,3 +43,23 @@ def checkpoint(directory,**arrays):
     # Compatibility export for tools/evidence; launcher loads the immutable checkpoint.
     atomic_bytes(directory/'map_3d.npz',snap.read_bytes())
     return str(snap)
+
+
+def checkpoint_identity(path, directory, environment, require_context=False):
+    """Return permanent map UUID; reject cross-site checkpoints and path escapes."""
+    directory=Path(directory).resolve()
+    path=Path(path).resolve()
+    if not path.is_relative_to(directory):
+        raise ValueError("Map checkpoint is outside the verified site directory")
+    metadata=directory/"environment.json"
+    site_hash=json.loads(metadata.read_text())["world_sha256"] if metadata.is_file() else ""
+    with np.load(path,allow_pickle=False) as saved:
+        context={"environment_id","site_identity_sha256","map_id"}
+        if context <= set(saved.files):
+            if str(saved["environment_id"].item())!=environment or str(saved["site_identity_sha256"].item())!=site_hash:
+                raise ValueError("Map checkpoint belongs to a different site identity")
+            return str(uuid.UUID(str(saved["map_id"].item())))
+        if require_context:
+            raise ValueError("Legacy checkpoint lacks site-bound map identity; remap or migrate under supervision")
+    with path.open("rb") as stream:
+        return str(uuid.uuid5(uuid.NAMESPACE_OID,hashlib.file_digest(stream,"sha256").hexdigest()))

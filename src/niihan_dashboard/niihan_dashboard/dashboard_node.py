@@ -62,7 +62,7 @@ class DashboardServer:
             return {"type": "command_response", "action": action, "request_id": request_id,
                     "success": ok, "message": message, **fields}
         self.expire_owner()
-        if action in ("get_map", "get_robot_info"):
+        if action in ("get_map", "get_robot_info", "get_capture", "get_gps_alignment"):
             return dict(self.ros_node.process_command(cmd), request_id=request_id)
         if role != "operator":
             return response(False, "Operator role required")
@@ -131,6 +131,7 @@ class DashboardServer:
             last_img_gen = -1
             last_model_gen = -1
             last_joints_gen = -1
+            last_capture_gen = -1
             while True:
                 if self.ros_node:
                     try:
@@ -160,6 +161,11 @@ class DashboardServer:
                         if cam_msg and generation != last_img_gen:
                             await safe_send(cam_msg)
                             last_img_gen = generation
+
+                        capture_generation, capture = self.ros_node.get_capture_snapshot()
+                        if capture and capture_generation != last_capture_gen:
+                            await safe_send(capture)
+                            last_capture_gen = capture_generation
 
                     except websockets.exceptions.ConnectionClosed:
                         break

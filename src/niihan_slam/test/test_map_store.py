@@ -32,3 +32,21 @@ def test_environment_id_cannot_escape_storage(tmp_path):
 def test_checkpoint_pointer_cannot_escape_storage(tmp_path):
     (tmp_path/'current.json').write_text(json.dumps({'file':'../outside.npz','sha256':'x'}))
     with pytest.raises(ValueError,match='escapes'):current_map(tmp_path)
+
+
+def test_map_identity_bound_to_site(tmp_path):
+    import uuid
+    from niihan_slam.map_store import checkpoint_identity
+    world=tmp_path/"site";world.write_text("survey")
+    directory=environment_directory(tmp_path/"maps","site-a",world)
+    site_hash=json.loads((directory/"environment.json").read_text())["world_sha256"]
+    ident=str(uuid.uuid4())
+    path=checkpoint(directory,**arrays(),map_id=np.array(ident),
+        environment_id=np.array("site-a"),site_identity_sha256=np.array(site_hash))
+    assert checkpoint_identity(path,directory,"site-a",True)==ident
+    with pytest.raises(ValueError):
+        checkpoint_identity(path,directory,"site-b",True)
+    legacy=checkpoint(directory,**arrays())
+    assert checkpoint_identity(legacy,directory,"site-a")==checkpoint_identity(legacy,directory,"site-a")
+    with pytest.raises(ValueError):
+        checkpoint_identity(legacy,directory,"site-a",True)

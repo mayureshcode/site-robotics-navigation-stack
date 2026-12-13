@@ -12,7 +12,7 @@ from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from niihan_slam.map_store import current_map, environment_directory
+from niihan_slam.map_store import current_map, environment_directory, checkpoint_identity
 
 
 def stack(context):
@@ -43,6 +43,7 @@ def stack(context):
     if mode=='localization':
         map_file=map_file or current_map(directory)
         if not map_file or not Path(map_file).is_file(): raise ValueError('No valid saved map')
+        checkpoint_identity(map_file,directory,env,industrial)
     elif mode!='mapping': raise ValueError('mode must be auto, mapping or localization')
     config_root=Path(tempfile.mkdtemp(prefix='niihan-nav-preview-'))
     cfg=config_root/'glim'; shutil.copytree(calibration,cfg)
@@ -73,7 +74,7 @@ def stack(context):
         nodes=[RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=cleanup)])),
             node('glim_ros','glim_rosnode','glim_ros',[{'config_path':str(cfg),'dump_on_unload':False}],remappings=[('/tf','/niihan/lio/tf')]),
             node('niihan_slam','tf_filter','lio_tf_filter',[{'mapping':mode=='mapping'}]),
-            node('niihan_slam','map_bridge','slam_map_bridge',[{'mapping':mode=='mapping','output_directory':str(directory),'map_file':str(map_file or ''),'environment_id':env}]),
+            node('niihan_slam','map_bridge','slam_map_bridge',[{'mapping':mode=='mapping','output_directory':str(directory),'map_file':str(map_file or ''),'environment_id':env,'require_map_context':industrial}]),
             node('niihan_bringup','sensor_adapter','sensor_adapter',[{'cloud_topic':arg('cloud_topic'),'gravity_aligned_height':True,'scan_frame':'base_nav','relay_camera':False}]),
             node('niihan_description','command_arbiter','command_arbiter',remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
             node('niihan_bringup','health_supervisor','health_supervisor'),

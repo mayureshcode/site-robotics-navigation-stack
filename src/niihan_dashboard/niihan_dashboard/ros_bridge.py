@@ -30,7 +30,7 @@ from cv_bridge import CvBridge
 from niihan_dashboard.safety_manager import SafetyManager
 from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
-from niihan_dashboard.industrial_api import MissionStore, battery_payload
+from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec
 from niihan_bringup.spatial_policy import validate_zones
 
 
@@ -126,8 +126,16 @@ class ROSBridgeNode(Node):
         self.declare_parameter("board_id", "")
         self.declare_parameter("front_camera_height_m", -1.0)
         self.declare_parameter("battery_topic", "/niihan/battery/state")
-        self.mission_store = MissionStore(Path(os.environ.get("NIIHAN_API_STATE_DIR",
-            str(Path.home() / ".local/share/niihan-dashboard"))) / "missions")
+        state_dir = Path(os.environ.get("NIIHAN_API_STATE_DIR",
+            str(Path.home() / ".local/share/niihan-dashboard")))
+        self.mission_store = MissionStore(state_dir / "missions")
+        self.dock_store = MissionStore(state_dir / "docks")
+        self.capture_store = CaptureStore(state_dir / "captures")
+        self.capture_generation = 0
+        self.latest_capture = None
+        self._alignment = None
+        self._alignment_received = -math.inf
+
         self.image_generation = 0
         self.path_history = []
         self.pointcloud_data = []
@@ -166,6 +174,7 @@ class ROSBridgeNode(Node):
         self.create_subscription(Image, '/niihan/sensors/panoramic/front/image_raw', self.image_callback, qos_profile_sensor_data)
         self.create_subscription(BatteryState, self.get_parameter("battery_topic").value,
                                  self.battery_callback, qos_profile_sensor_data)
+        self.create_subscription(String, "/niihan/gnss/alignment", self.alignment_callback, 10)
         self.nav_to_pose_client = ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self._nav2_lifecycle = {name:{'client':self.create_client(GetState,'/'+name+'/get_state'), 'active':False, 'received':0., 'requested':0., 'future':None}
                                 for name in ('controller_server','planner_server','bt_navigator','behavior_server','velocity_smoother','collision_monitor')}
@@ -462,6 +471,44 @@ class ROSBridgeNode(Node):
                 {"map_id": self._policy_map_id, "zones": self.speed_zones}, allow_nan=False)))
 
     @synchronized
+    def alignment_callback(self, msg):
+        try:
+            data = json.loads(msg.data)
+            if not isinstance(data, dict):
+                return
+            self._alignment = data
+            self._alignment_received = time.monotonic()
+        except (ValueError, TypeError):
+            self._alignment = None
+
+    def _gps_alignment(self):
+        data = self._alignment
+        map_id = self._active_map_id()
+        if (not data or not map_id or data.get("map_id") != map_id
+                or data.get("calibrated") is not True
+                or data.get("environment_id") != self.telemetry["slam"].get("environment_id")
+                or time.monotonic() - self._alignment_received > 3.0
+                or (data.get("source_simulation") is True and not self.get_parameter("use_sim_time").value)):
+            return {"available": False}
+        try:
+            datum = [float(v) for v in data["datum"]]
+            translation = [float(v) for v in data["map_translation"]]
+            yaw = float(data["map_yaw"])
+            if (len(datum) != 3 or len(translation) != 3
+                    or not all(math.isfinite(v) for v in datum + translation + [yaw])
+                    or abs(datum[0]) > 90 or abs(datum[1]) > 180):
+                return {"available": False}
+        except (ValueError, TypeError, KeyError, OverflowError):
+            return {"available": False}
+        return {"available": True, "map_id": map_id, "datum": datum,
+                "map_translation": translation, "map_yaw": yaw,
+                "source_simulation": data.get("source_simulation")}
+
+    @synchronized
+    def get_capture_snapshot(self):
+        return self.capture_generation, json.dumps(self.latest_capture) if self.latest_capture else None
+
+    @synchronized
     def battery_callback(self, msg):
         self._battery = (float(msg.percentage), int(msg.power_supply_status),
                          msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9)
@@ -488,7 +535,8 @@ class ROSBridgeNode(Node):
         if not self.latest_image:
             return self.image_generation, None
         return self.image_generation, json.dumps({"type": "camera", "image": self.latest_image,
-                                                  **self.camera_metadata})
+                                                  **self.camera_metadata,
+                                                  "frame_fresh": time.monotonic() - self._image_received <= 1.0})
 
     def image_callback(self, msg):
         try:
@@ -550,7 +598,7 @@ class ROSBridgeNode(Node):
                 except Exception as exc:
                     self.get_logger().error(f'Could not send action cancellation: {exc}')
             self.navigation.update(state='FAILED' if failed else 'CANCELLED', message=message)
-            if was_paused or operation.get('arrival_pending'):
+            if was_paused or operation.get('arrival_pending') or operation.get('capture_pending'):
                 self._finish_navigation(operation, 'FAILED' if failed else 'CANCELLED', message)
         self.cmd_vel_pub.publish(Twist())
 
@@ -585,6 +633,7 @@ class ROSBridgeNode(Node):
         elif self.safety_manager.mode == 'MANUAL' and not self.safety_manager.can_move():
             self.cmd_vel_pub.publish(Twist())
         self._check_arrival()
+        self._check_capture()
 
     @staticmethod
     def _response(action, success, message):
@@ -602,17 +651,21 @@ class ROSBridgeNode(Node):
             return self._response(action, False, str(exc))
 
     def _process_command(self, action, data):
-        if action in ('joystick', 'nav_goal', 'start_mission', 'resume_mission') and self.get_parameter('require_health').value:
+        if action in ('joystick', 'nav_goal', 'start_mission', 'resume_mission', 'return_to_dock') and self.get_parameter('require_health').value:
             if time.monotonic() - self._health_received > 2.0 or not self.telemetry.get('hardware_health', {}).get('ready', False):
                 return self._response(action, False, 'Motion inhibited: required sensor/drive health is unavailable.')
         if action == "get_robot_info":
             return {"type": "robot_info", **self._robot_info()}
+        if action == "get_gps_alignment":
+            return {"type": "gps_alignment", **self._gps_alignment()}
+        if action == "get_capture":
+            return self.capture_store.read(data.get("capture_id"))
         if action == "get_map":
             if not self._active_map_id():
                 return self._response(action, False, "Fresh map identity unavailable")
             return copy.deepcopy(self.map_data)
         if self._requires_map_policy():
-            if action in ("clear_estop", "joystick", "nav_goal", "start_mission", "resume_mission"):
+            if action in ("clear_estop", "joystick", "nav_goal", "start_mission", "resume_mission", "return_to_dock"):
                 if not self._policy_ready() or data.get("map_id") != self._active_map_id():
                     return self._response(action, False, "Confirm the active map policy and include map_id")
             if action in ("set_geofence", "clear_geofence", "add_waypoint", "update_waypoint",
@@ -621,8 +674,16 @@ class ROSBridgeNode(Node):
                     return self._response(action, False, "Command map_id must match the active map")
             if action in ("set_geofence", "clear_geofence") and not self.safety_manager.estop_active:
                 return self._response(action, False, "Assert software stop before policy editing")
+        if action == "return_to_dock":
+            map_id = self._active_map_id()
+            if not map_id or data.get("map_id") != map_id:
+                return self._response(action, False, "Fresh matching map ID required")
+            record = self.dock_store.load(data.get("dock_id"), map_id)
+            wp = record["waypoints"][0]
+            success, message = self.send_nav_goal(wp["x"], wp["y"], None, wp["z"])
+            return self._response(action, success, message + " (approach pose only; no charging confirmation)")
         if action in ("save_mission", "load_mission", "set_no_go_zones", "set_speed_zones",
-                      "confirm_map_policy", "reset_map_policy"):
+                      "confirm_map_policy", "reset_map_policy", "set_dock", "set_waypoint_capture"):
             if self._active_navigation is not None:
                 return self._response(action, False, "Cancel navigation before editing stored plans")
             map_id = self._active_map_id()
@@ -630,6 +691,24 @@ class ROSBridgeNode(Node):
                 return self._response(action, False, "Command map_id must match the fresh active map")
             if action != "save_mission" and not self.safety_manager.estop_active:
                 return self._response(action, False, "Assert software stop before policy editing")
+            if action == "set_dock":
+                wp = self.mission_manager._coordinates(data.get("x"), data.get("y"), data.get("z"), None)
+                valid, message = self.geofence_manager.is_valid_mission([wp], margin=self.geofence_margin)
+                if not valid:
+                    raise ValueError(message)
+                self.dock_store.save(data.get("dock_id"), map_id, [wp], {})
+                return self._response(action, True, "Map-bound dock approach saved")
+            if action == "set_waypoint_capture":
+                self.mission_manager._ensure_editable()
+                wp = next((w for w in self.mission_manager.waypoints if w["id"] == data.get("id")), None)
+                if wp is None:
+                    raise ValueError("Waypoint not found")
+                if data.get("enabled") is False:
+                    wp.pop("capture", None)
+                else:
+                    wp["capture"] = capture_spec(data)
+                self.mission_manager._edited()
+                return self._response(action, True, "Waypoint capture updated")
             if action == "confirm_map_policy":
                 if self._map_transition_blocked:
                     return self._response(action, False, "Reset or restore the map policy before confirmation")
@@ -671,6 +750,8 @@ class ROSBridgeNode(Node):
                 mission = MissionManager(geofence_manager=fence)
                 for wp in record["waypoints"]:
                     mission.add_waypoint(wp["x"], wp["y"], wp["z"], None)
+                    if "capture" in wp:
+                        mission.waypoints[-1]["capture"] = capture_spec(wp["capture"])
                 valid, message = fence.is_valid_mission(mission.waypoints, margin=self.geofence_margin)
                 if not valid:
                     raise ValueError(message)
@@ -781,6 +862,11 @@ class ROSBridgeNode(Node):
     def _can_start_navigation(self, targets, resuming=False):
         if self._requires_map_policy() and not self._policy_ready():
             return False, "Map policy is not approved"
+        if self.get_parameter("require_health").value and (time.monotonic() - self._health_received > 2.0
+                or not self.telemetry["hardware_health"].get("ready", False)):
+            return False, "Required sensor and drive health unavailable"
+        if self._requires_map_policy() and self.rtk_goal_verification and not self._gps_alignment()["available"]:
+            return False, "Map-bound surveyed GPS alignment required"
         if getattr(self,'rtk_goal_verification',False) and not self._rtk_ready():
             return False, 'Fresh calibrated RTK-fixed position is required.'
         if not self.safety_manager.validate_auto_command():
@@ -822,6 +908,8 @@ class ROSBridgeNode(Node):
         operation = self._active_navigation
         if operation is None or operation['kind'] != 'mission' or operation.get('cancelling') or operation.get('paused'):
             return False, 'A running mission is required to pause.'
+        if operation.get("capture_pending") or operation.get("arrival_pending"):
+            return False, "Arrival/capture verification in progress; cancel if needed"
         operation.update(pausing=True, cancelling=True, failure=False)
         self.mission_manager.state = 'PAUSING'
         self.navigation.update(state='PAUSING', message='Waiting for Nav2 to stop.')
@@ -988,7 +1076,55 @@ class ROSBridgeNode(Node):
         if now-operation['arrival_started']>=self.arrival_dwell_seconds and len(operation['arrival_stamps'])>=3:
             operation['arrival_pending']=False;self._complete_arrival(operation)
 
+    def _check_capture(self):
+        operation = self._active_navigation
+        if not operation or not operation.get("capture_pending") or operation.get("cancelling"):
+            return
+        now = time.monotonic()
+        if now > operation["capture_deadline"]:
+            self._trigger_estop("Required camera capture timed out.")
+            return
+        if not self.pose_valid or self.safety_manager.estop_active:
+            return
+        meta = self.camera_metadata
+        wheel = self._wheel_motion
+        if (not self.latest_image or not meta.get("pose_valid") or not meta.get("pose")
+                or meta.get("stamp", 0) <= operation["capture_after"]
+                or now - self._image_received > 1.0
+                or self._active_map_id() != operation["capture_map_id"]
+                or wheel is None or now - self._wheel_received > self._wheel_max_age
+                or math.hypot(wheel["linear_x"], wheel["linear_y"]) > .05
+                or abs(wheel["angular_z"]) > .05):
+            return
+        error = math.dist([meta["pose"][key] for key in ("x","y","z")],
+                          [operation["target"][key] for key in ("x","y","z")])
+        if error > self.goal_verify_position_tolerance:
+            return
+        try:
+            self.latest_capture = self.capture_store.save(self.latest_image, {
+                **meta, "map_id": operation["capture_map_id"],
+                "waypoint_id": operation["target"]["id"], "side": "front",
+                "clock_type": "simulation" if self.get_parameter("use_sim_time").value else "ros_system"})
+            self.capture_generation += 1
+            operation["capture_pending"] = False
+            operation["capture_completed_index"] = operation["index"]
+            self.mission_manager.waypoints[operation["index"]]["capture_id"] = self.latest_capture["capture_id"]
+            self._complete_arrival(operation)
+        except (OSError, ValueError, TypeError):
+            self._trigger_estop("Required capture could not be persisted.")
+
     def _complete_arrival(self,operation):
+        if operation["kind"] == "mission" and operation["targets"][operation["index"]].get("capture"):
+            if operation.get("capture_completed_index") != operation["index"]:
+                map_id = self._active_map_id()
+                if not map_id:
+                    self._trigger_estop("Cannot capture without a fresh map ID")
+                    return
+                operation.update(capture_pending=True, capture_map_id=map_id,
+                                 capture_after=self.get_clock().now().nanoseconds / 1e9,
+                                 capture_deadline=time.monotonic()+8.)
+                self.navigation.update(state="VERIFYING", message="Awaiting fresh pose-qualified camera evidence")
+                return
         operation.pop('correction',None);operation.pop('corrections',None)
         if operation['kind']=='mission':
             index=operation['index'];self.mission_manager.waypoints[index]['status']='COMPLETED'
@@ -1021,6 +1157,7 @@ class ROSBridgeNode(Node):
         return json.dumps({'type': 'telemetry', 'timestamp': self.get_clock().now().nanoseconds / 1e9,
                            'pose': self.telemetry['pose'], 'pose_valid': self.pose_valid,
                            'battery': self._battery_status(), 'robot_info': self._robot_info(),
+                           'gps_alignment': self._gps_alignment(),
                            'map_id': self._active_map_id(), 'map_policy_ready': self._policy_ready(),
                            'speed_zones': self.speed_zones, 'map_transition_blocked': self._map_transition_blocked,
                            'velocity': self.telemetry['velocity'], 'mode': self.safety_manager.mode,

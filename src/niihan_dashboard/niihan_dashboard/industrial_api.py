@@ -1,4 +1,5 @@
 """Robot-side API primitives. ROS-independent, fail-closed, no automatic replay."""
+import base64
 import hashlib
 import hmac
 import json
@@ -149,3 +150,45 @@ class ControlSession:
 
     def close(self):
         self.db.close()
+
+
+def capture_spec(value):
+    if not isinstance(value, dict) or value.get("camera_name") != "front" or value.get("side") != "front":
+        raise ValueError("Only the commissioned front camera/front view is supported")
+    return {"camera_name": "front", "side": "front"}
+
+class CaptureStore:
+    """A capture is published only after JPEG and metadata have been written."""
+    def __init__(self, directory):
+        self.directory = Path(directory).expanduser()
+
+    def save(self, image, metadata):
+        data = base64.b64decode(image, validate=True)
+        if not 4 <= len(data) <= 5*1024*1024 or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+            raise ValueError("Invalid JPEG capture")
+        capture_id = uuid.uuid4().hex
+        record = dict(metadata, capture_id=capture_id, type="capture_done", stored_utc=utc_now())
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        pending = self.directory / ("." + capture_id)
+        pending.mkdir(mode=0o700)
+        try:
+            for name, payload in (("image.jpg", data),
+                                  ("metadata.json", json.dumps(record, allow_nan=False).encode())):
+                with os.fdopen(os.open(pending / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            os.replace(pending, self.directory / capture_id)
+        finally:
+            if pending.exists():
+                for child in pending.iterdir():
+                    child.unlink()
+                pending.rmdir()
+        return record
+
+    def read(self, capture_id):
+        if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
+            raise ValueError("Invalid capture ID")
+        folder = self.directory / capture_id
+        record = json.loads((folder / "metadata.json").read_text())
+        return {**record, "type": "capture", "image": base64.b64encode((folder / "image.jpg").read_bytes()).decode()}

@@ -186,6 +186,7 @@ class MotionGateway(Node):
         self.lease_ok = False
         self.policy_time = -math.inf
         self.policy = None
+        self.policy_raw = None
         self.map_id = None
         self.map_time = -math.inf
         if self.require_lease:
@@ -228,12 +229,16 @@ class MotionGateway(Node):
         self.map_time=time.monotonic()
 
     def speed_policy(self,msg):
+        if self.policy is not None and msg.data == self.policy_raw:
+            self.policy_time=time.monotonic()
+            return
         try:
             policy=json.loads(msg.data)
             identity=policy["map_id"]
             if not isinstance(identity,str) or not identity:
                 raise ValueError("Map identity unavailable")
             self.policy=(identity,validate_zones(policy["zones"]))
+            self.policy_raw=msg.data
             self.policy_time=time.monotonic()
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
             self.policy=None

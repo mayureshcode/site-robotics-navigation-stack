@@ -1,5 +1,5 @@
 """Publish base odometry and a conservative flat-site map from estimated 3D poses."""
-import json,math,time,copy,uuid,hashlib
+import json,math,time,copy,uuid
 from pathlib import Path
 import numpy as np
 import rclpy
@@ -13,7 +13,7 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer,TransformListener,TransformException,TransformBroadcaster
 from niihan_description.point_cloud_utils import xyz_array
 from .grid import Grid,rotation
-from .map_store import checkpoint,atomic_bytes
+from .map_store import checkpoint,atomic_bytes,checkpoint_identity
 
 class MapBridge(Node):
     def __init__(self):
@@ -23,18 +23,14 @@ class MapBridge(Node):
         self.mapping=param('mapping',True);self.ground=param('ground_z',-.145)
         self.environment=param('environment_id','');self.loaded_file=param('map_file','');self.last_saved=None;self.save_error=None
         # A fresh mapping origin must never inherit a previous route's identity.
-        self.map_id = str(uuid.uuid4())
+        metadata=self.directory/"environment.json"
+        self.site_hash=json.loads(metadata.read_text())["world_sha256"] if metadata.is_file() else ""
+        self.map_id=str(uuid.uuid4())
         if not self.mapping:
             if not self.loaded_file:
                 raise ValueError("Saved localization requires a checkpoint")
-            with np.load(self.loaded_file, allow_pickle=False) as saved:
-                if "map_id" in saved:
-                    self.map_id = str(uuid.UUID(str(saved["map_id"].item())))
-                else:
-                    # Old checkpoints get deterministic identities, not a reused site name.
-                    with Path(self.loaded_file).open("rb") as stream:
-                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                    self.map_id = str(uuid.uuid5(uuid.NAMESPACE_OID, digest))
+            self.map_id=checkpoint_identity(self.loaded_file,self.directory,self.environment,
+                                             param("require_map_context",False))
         self.ground_initialized=False
         self.grid=Grid(param('resolution',.1));self.points={};self.last=None;self.received=0.;self.gyro=0.;self.cloud_stamp=None
         self.tf=Buffer(node=self);self.listener=TransformListener(self.tf,self)
@@ -109,7 +105,7 @@ class MapBridge(Node):
             response.success=bool(self.loaded_file and Path(self.loaded_file).is_file());response.message='Existing map retained' if response.success else 'No saved map';return response
         if not self.points:response.success=False;response.message='No estimated map to save';return response
         self.directory.mkdir(parents=True,exist_ok=True)
-        path=checkpoint(self.directory,points=np.array(list(self.points.values())),grid=self.grid.data(),resolution=self.grid.resolution,origin=self.grid.origin,ground_z=self.ground,map_id=np.array(self.map_id))
+        path=checkpoint(self.directory,points=np.array(list(self.points.values())),grid=self.grid.data(),resolution=self.grid.resolution,origin=self.grid.origin,ground_z=self.ground,map_id=np.array(self.map_id),environment_id=np.array(self.environment),site_identity_sha256=np.array(self.site_hash))
         import yaml
         data=self.grid.data();image=np.full(data.shape,205,dtype=np.uint8);image[data==0]=254;image[data==100]=0
         atomic_bytes(self.directory/'map.pgm',f'P5\n{self.grid.size} {self.grid.size}\n255\n'.encode()+np.flipud(image).tobytes())

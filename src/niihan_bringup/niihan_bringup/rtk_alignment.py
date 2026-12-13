@@ -47,7 +47,15 @@ class RtkAlignment(Node):
         self.create_subscription(String,'/niihan/gnss/metrics',self.quality,10)
         self.create_subscription(NavSatFix,'/niihan/gnss/fix',self.fix,qos_profile_sensor_data)
         self.pending=deque(maxlen=20);self.create_timer(.05,self.publish_pending)
-        self.create_timer(1.,lambda:self.status.publish(String(data=json.dumps({'calibrated':self.alignment is not None,'environment_id':environment}))))
+        self.environment=environment
+        self.create_timer(1.,self.publish_alignment)
+
+    def publish_alignment(self):
+        data={"calibrated": self.alignment is not None, "environment_id": self.environment}
+        if self.alignment:
+            data.update({k:self.alignment.get(k) for k in
+                ("map_id","datum","map_translation","map_yaw","source_simulation")})
+        self.status.publish(String(data=json.dumps(data,allow_nan=False)))
     def quality(self,msg):
         try:
             data=json.loads(msg.data)
