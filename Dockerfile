@@ -16,13 +16,15 @@ FROM dependencies AS build
 WORKDIR /opt/niihan
 ARG NIIHAN_BUILD_JOBS=2
 COPY dependencies.repos ./
+COPY scripts/platform.sh scripts/environment.sh scripts/build_dependencies.sh scripts/
+RUN source /opt/ros/jazzy/setup.bash && \
+    NIIHAN_BUILD_JOBS="$NIIHAN_BUILD_JOBS" bash scripts/build_dependencies.sh
+RUN source /opt/ros/jazzy/setup.bash && vcs import . < dependencies.repos
 COPY scripts/ scripts/
 COPY src/ src/
 COPY tests/ tests/
 RUN bash scripts/verify_offline.sh
-RUN source /opt/ros/jazzy/setup.bash && vcs import . < dependencies.repos && \
-    NIIHAN_BUILD_JOBS="$NIIHAN_BUILD_JOBS" bash scripts/build_dependencies.sh && \
-    source scripts/environment.sh && \
+RUN source /opt/ros/jazzy/setup.bash && source scripts/environment.sh && \
     colcon build --merge-install --parallel-workers 1 \
       --packages-select glim glim_ros niihan_description niihan_bringup niihan_dashboard niihan_slam \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_VIEWER=OFF \
