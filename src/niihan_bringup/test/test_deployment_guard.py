@@ -37,3 +37,14 @@ def test_braking_margin_and_pose_jump():
     with pytest.raises(ValueError): approach_margin(.45,.05,.3,.5,0)
     assert pose_continuous((0,0,3.13),(.01,.01,-3.13),.1,.2,.2)
     assert not pose_continuous((0,0,0),(2,0,0),.1,.2,.2)
+
+
+def test_grid_fingerprint_matches_ros_float32_and_binds_data_geometry():
+    import numpy as np
+    from niihan_bringup.deployment_guard import grid_fingerprint
+    a=grid_fingerprint("map",2,2,.1,(0.,0.,0.),[-1,0,0,100])
+    b=grid_fingerprint("map",2,2,float(np.float32(.1)),(0.,0.,0.),np.array([[-1,0],[0,100]]))
+    assert a==b
+    assert a!=grid_fingerprint("map",2,2,.1,(1.,0.,0.),[-1,0,0,100])
+    assert a!=grid_fingerprint("map",2,2,.1,(0.,0.,0.),[-1,0,100,100])
+    with pytest.raises(ValueError):grid_fingerprint("map",2,2,.1,(0.,0.,0.),[0,0,0,200])

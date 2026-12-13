@@ -70,6 +70,8 @@ def stack(context):
         cm=params['collision_monitor']['ros__parameters']
         cm.update(cmd_vel_in_topic='/niihan/cmd_vel/selected',cmd_vel_out_topic='/niihan/cmd_vel/safe',enable_stamped_cmd_vel=False)
         params['planner_server']['ros__parameters']['GridBased']['allow_unknown']=False
+        if hardened:
+            params['behavior_server']['ros__parameters']['behavior_plugins']=['wait']
         generated=config_root/'nav2.yaml'; generated.write_text(yaml.safe_dump(params,sort_keys=False))
         clock={'use_sim_time':sim}
         def node(package,executable,name,p=None,**kwargs):

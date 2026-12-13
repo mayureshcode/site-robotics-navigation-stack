@@ -14,6 +14,7 @@ from tf2_ros import Buffer,TransformListener,TransformException,TransformBroadca
 from niihan_description.point_cloud_utils import xyz_array
 from .grid import Grid,rotation
 from .map_store import checkpoint,atomic_bytes,checkpoint_identity
+from niihan_bringup.deployment_guard import grid_fingerprint
 
 class MapBridge(Node):
     def __init__(self):
@@ -26,11 +27,17 @@ class MapBridge(Node):
         metadata=self.directory/"environment.json"
         self.site_hash=json.loads(metadata.read_text())["world_sha256"] if metadata.is_file() else ""
         self.map_id=str(uuid.uuid4())
+        self.grid_digest=None
         if not self.mapping:
             if not self.loaded_file:
                 raise ValueError("Saved localization requires a checkpoint")
             self.map_id=checkpoint_identity(self.loaded_file,self.directory,self.environment,
                                              param("require_map_context",False))
+            with np.load(self.loaded_file,allow_pickle=False) as saved:
+                grid=saved['grid']
+                origin=float(saved['origin'])
+                self.grid_digest=grid_fingerprint("map",grid.shape[1],grid.shape[0],
+                    float(saved['resolution']),(origin,origin,0.),grid)
         self.ground_initialized=False
         self.grid=Grid(param('resolution',.1));self.points={};self.last=None;self.received=0.;self.gyro=0.;self.cloud_stamp=None
         self.tf=Buffer(node=self);self.listener=TransformListener(self.tf,self)
@@ -95,11 +102,14 @@ class MapBridge(Node):
 
     def publish(self):
         if self.mapping and self.points and self.cloud_stamp is not None:
-            m=OccupancyGrid();m.header.frame_id='map';m.header.stamp=self.get_clock().now().to_msg();m.info.resolution=self.grid.resolution;m.info.width=m.info.height=self.grid.size;m.info.origin.position.x=m.info.origin.position.y=self.grid.origin;m.info.origin.orientation.w=1.;m.data=self.grid.data().ravel().tolist();self.map_pub.publish(m)
+            m=OccupancyGrid();m.header.frame_id='map';m.header.stamp=self.get_clock().now().to_msg();m.info.resolution=self.grid.resolution;m.info.width=m.info.height=self.grid.size;m.info.origin.position.x=m.info.origin.position.y=self.grid.origin;m.info.origin.orientation.w=1.;m.data=self.grid.data().ravel().tolist()
+            self.grid_digest=grid_fingerprint(m.header.frame_id,m.info.width,m.info.height,m.info.resolution,
+                (m.info.origin.position.x,m.info.origin.position.y,0.),m.data)
+            self.map_pub.publish(m)
             from niihan_description.pointcloud_message import _make_pointcloud2
             points=np.array(list(self.points.values()),dtype=np.float32)
             self.cloud_pub.publish(_make_pointcloud2(points[::max(1,len(points)//30000)],'map',self.cloud_stamp))
-        status={'backend':'GLIM CPU','mode':'mapping' if self.mapping else 'saved-map localization','odometry_fresh':time.monotonic()-self.received<2.,'map_points':len(self.points),'simulation':bool(self.get_parameter('use_sim_time').value),'environment_id':self.environment,'map_id':self.map_id,'map_checkpoint_ready':bool(self.last_saved or self.loaded_file),'save_error':self.save_error,'projection':'flat-ground; no slope/drop-off certification'}
+        status={'backend':'GLIM CPU','mode':'mapping' if self.mapping else 'saved-map localization','odometry_fresh':time.monotonic()-self.received<2.,'map_points':len(self.points),'simulation':bool(self.get_parameter('use_sim_time').value),'environment_id':self.environment,'map_id':self.map_id,'grid_sha256':self.grid_digest,'map_checkpoint_ready':bool(self.last_saved or self.loaded_file),'save_error':self.save_error,'projection':'flat-ground; no slope/drop-off certification'}
         self.status.publish(String(data=json.dumps(status)))
     def save(self,request,response):
         if not self.mapping:

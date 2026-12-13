@@ -60,3 +60,21 @@ def pose_continuous(previous, current, dt, max_translation, max_rotation):
         return False
     angle=math.atan2(math.sin(current[2]-previous[2]),math.cos(current[2]-previous[2]))
     return math.hypot(current[0]-previous[0],current[1]-previous[1])<=max_translation and abs(angle)<=max_rotation
+
+
+def grid_fingerprint(frame,width,height,resolution,origin,data):
+    """Hash the exact planar occupancy content and geometry, excluding timestamps."""
+    import hashlib
+    import struct
+    import numpy as np
+    if (not isinstance(frame,str) or not frame or width<=0 or height<=0
+            or width*height>4000000 or not math.isfinite(resolution) or resolution<=0
+            or len(origin)!=3 or not all(math.isfinite(v) for v in origin)):
+        raise ValueError("Invalid occupancy geometry")
+    cells=np.asarray(data)
+    if cells.size!=width*height or not np.isin(cells,[-1,*range(101)]).all():
+        raise ValueError("Invalid occupancy cells")
+    h=hashlib.sha256(frame.encode()+b"\0")
+    h.update(struct.pack("<IIfddd",width,height,resolution,*origin))
+    h.update(cells.astype(np.int8).tobytes())
+    return h.hexdigest()

@@ -32,7 +32,7 @@ from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
 from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec, hold_decision
 from niihan_bringup.spatial_policy import validate_zones, validate_operating_area
-from niihan_bringup.deployment_guard import pose_continuous
+from niihan_bringup.deployment_guard import pose_continuous, grid_fingerprint
 
 
 def synchronized(method):
@@ -129,6 +129,9 @@ class ROSBridgeNode(Node):
         self._pose_discontinuity=False
         self._localizer_ok=False
         self._localizer_received=-math.inf
+        self._pending_map=None
+        self._slam_grid_digest=None
+        self._verified_grid_digest=None
         self.declare_parameter("obstacle_hold_enabled", False)
         self.declare_parameter("obstacle_hold_timeout_s", 60.0)
         self.declare_parameter("obstacle_clear_dwell_s", 1.0)
@@ -419,6 +422,9 @@ class ROSBridgeNode(Node):
             self._slam_identity = identity
             self._slam_received = time.monotonic()
             self.telemetry['slam'] = status
+            if self.hardened:
+                self._slam_grid_digest=status.get("grid_sha256")
+                self._match_pending_map()
         except (ValueError, TypeError):
             pass
 
@@ -461,11 +467,35 @@ class ROSBridgeNode(Node):
             return
         q = msg.info.origin.orientation
         _, _, yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
+        if self.hardened:
+            try:
+                digest=grid_fingerprint(msg.header.frame_id,msg.info.width,msg.info.height,
+                    msg.info.resolution,(msg.info.origin.position.x,msg.info.origin.position.y,yaw),msg.data)
+            except (ValueError,TypeError,OverflowError):
+                self._map_received=-math.inf
+                return
+            self._pending_map=(msg,yaw,digest,time.monotonic())
+            self._match_pending_map()
+            return
+        self._accept_map(msg,yaw)
+
+    def _match_pending_map(self):
+        if not self._pending_map or not self._slam_identity:
+            return
+        msg,yaw,digest,received=self._pending_map
+        now=time.monotonic()
+        if digest==self._slam_grid_digest and now-received<=2.0 and now-self._slam_received<=2.0:
+            self._verified_grid_digest=digest
+            self._pending_map=None
+            self._accept_map(msg,yaw)
+
+    def _accept_map(self,msg,yaw):
         self.map_generation += 1
         self._map_seen_identity = self._slam_identity
         self._map_received = time.monotonic()
         self.map_data = {'type': 'map', 'frame_id': msg.header.frame_id,
                          'revision': self.map_generation, 'map_id': self._map_seen_identity,
+                         'grid_sha256': self._verified_grid_digest if self.hardened else None,
                          'width': msg.info.width, 'height': msg.info.height,
                          'resolution': msg.info.resolution,
                          'origin': {'x': msg.info.origin.position.x, 'y': msg.info.origin.position.y, 'yaw': yaw},
@@ -495,6 +525,8 @@ class ROSBridgeNode(Node):
         self.filter_info_pub.publish(info)
 
     def _active_map_id(self):
+        if self.hardened and not self._verified_grid_digest:
+            return None
         if (time.monotonic() - self._slam_received <= 3.0 and time.monotonic() - self._map_received <= 3.0
                 and self._map_info is not None
                 and self._map_seen_identity == self._slam_identity):
