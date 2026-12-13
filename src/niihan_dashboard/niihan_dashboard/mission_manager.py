@@ -95,6 +95,7 @@ class MissionManager:
         self.current_waypoint_index = 0
         self.message = 'Navigating to waypoint 1.'
         for wp in self.waypoints:
+            wp.pop('capture_id', None)
             wp['status'] = 'PENDING'
         self.waypoints[0]['status'] = 'ACTIVE'
         return True

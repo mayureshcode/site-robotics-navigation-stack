@@ -2,7 +2,7 @@ import base64
 import hashlib
 import json
 import pytest
-from niihan_dashboard.industrial_api import ControlSession, MissionStore, CaptureStore, battery_payload, envelope, capture_spec
+from niihan_dashboard.industrial_api import ControlSession, MissionStore, CaptureStore, battery_payload, envelope, capture_spec, hold_decision
 
 def test_map_bound_plan_roundtrip(tmp_path):
     store = MissionStore(tmp_path)
@@ -55,3 +55,12 @@ def test_capture_store_and_supported_view(tmp_path):
         capture_spec({"camera_name": "rear", "side": "rear"})
     with pytest.raises(ValueError):
         store.read("../outside")
+
+
+def test_hold_never_resumes_without_cancel_and_clear():
+    assert hold_decision(5,0,2,False,True,60,1)=="wait"
+    assert hold_decision(5,0,None,True,True,60,1)=="wait"
+    assert hold_decision(5,0,4.8,True,True,60,1)=="wait"
+    assert hold_decision(5,0,2,True,False,60,1)=="wait"
+    assert hold_decision(5,0,2,True,True,60,1)=="resume"
+    assert hold_decision(60,0,2,True,True,60,1)=="abort"

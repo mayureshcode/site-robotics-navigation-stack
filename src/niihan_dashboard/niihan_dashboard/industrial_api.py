@@ -192,3 +192,12 @@ class CaptureStore:
         folder = self.directory / capture_id
         record = json.loads((folder / "metadata.json").read_text())
         return {**record, "type": "capture", "image": base64.b64encode((folder / "image.jpg").read_bytes()).decode()}
+
+
+def hold_decision(now, started, clear_since, cancellation_complete, ready, timeout, dwell):
+    """Do not resume until the action is terminal and explicit clearance persists."""
+    if now-started >= timeout:
+        return "abort"
+    if cancellation_complete and ready and clear_since is not None and now-clear_since >= dwell:
+        return "resume"
+    return "wait"

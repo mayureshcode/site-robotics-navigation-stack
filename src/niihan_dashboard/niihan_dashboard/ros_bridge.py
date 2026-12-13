@@ -20,7 +20,7 @@ from nav_msgs.msg import Odometry, OccupancyGrid
 from sensor_msgs.msg import JointState, Imu, Image, PointCloud2, NavSatFix, BatteryState
 from std_msgs.msg import Bool, String
 from nav2_msgs.action import NavigateToPose
-from nav2_msgs.msg import CostmapFilterInfo
+from nav2_msgs.msg import CostmapFilterInfo, CollisionMonitorState
 from action_msgs.msg import GoalStatus
 from lifecycle_msgs.srv import GetState
 from std_srvs.srv import Trigger
@@ -30,7 +30,7 @@ from cv_bridge import CvBridge
 from niihan_dashboard.safety_manager import SafetyManager
 from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
-from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec
+from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec, hold_decision
 from niihan_bringup.spatial_policy import validate_zones
 
 
@@ -120,6 +120,15 @@ class ROSBridgeNode(Node):
         self._map_transition_blocked = False
         self.speed_zones = []
         self.declare_parameter("require_map_policy", False)
+        self.declare_parameter("obstacle_hold_enabled", False)
+        self.declare_parameter("obstacle_hold_timeout_s", 60.0)
+        self.declare_parameter("obstacle_clear_dwell_s", 1.0)
+        if self.get_parameter("obstacle_hold_enabled").value and not self.get_parameter("use_sim_time").value:
+            raise ValueError("Automatic obstacle resume is restricted to simulation pending commissioning")
+        self._obstacle_action = None
+        self._obstacle_clear_since = None
+        self._api_lease_active = False
+        self._api_lease_time = -math.inf
         self.api_permission_pub = self.create_publisher(Bool, "/niihan/api/control_permitted", 10)
         self.speed_policy_pub = self.create_publisher(String, "/niihan/api/speed_policy", 10)
         self.declare_parameter("robot_serial", "")
@@ -175,6 +184,7 @@ class ROSBridgeNode(Node):
         self.create_subscription(BatteryState, self.get_parameter("battery_topic").value,
                                  self.battery_callback, qos_profile_sensor_data)
         self.create_subscription(String, "/niihan/gnss/alignment", self.alignment_callback, 10)
+        self.create_subscription(CollisionMonitorState, "/niihan/collision_state", self.collision_callback, 10)
         self.nav_to_pose_client = ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self._nav2_lifecycle = {name:{'client':self.create_client(GetState,'/'+name+'/get_state'), 'active':False, 'received':0., 'requested':0., 'future':None}
                                 for name in ('controller_server','planner_server','bt_navigator','behavior_server','velocity_smoother','collision_monitor')}
@@ -390,14 +400,18 @@ class ROSBridgeNode(Node):
         except (ValueError, TypeError):
             pass
 
+    @synchronized
     def hardware_health_callback(self, msg):
-        self._health_received = time.monotonic()
         try:
             status = json.loads(msg.data)
         except (ValueError, TypeError):
-            return
-        if isinstance(status, dict):
+            status = None
+        if isinstance(status, dict) and isinstance(status.get("ready"), bool):
+            self._health_received = time.monotonic()
             self.telemetry['hardware_health'] = status
+        else:
+            self._health_received = -math.inf
+            self.telemetry['hardware_health'] = {"ready": False, "faults": ["invalid_health_message"]}
 
     @synchronized
     def imu_callback(self, msg):
@@ -464,11 +478,24 @@ class ROSBridgeNode(Node):
 
     @synchronized
     def publish_api_permission(self, leased):
-        ready = bool(leased and self._policy_ready())
+        self._api_lease_active = bool(leased)
+        self._api_lease_time = time.monotonic()
+        holding = self._active_navigation is not None and self._active_navigation.get("obstacle_hold") is not None
+        ready = bool(leased and self._policy_ready() and not holding)
         self.api_permission_pub.publish(Bool(data=ready))
         if ready:
             self.speed_policy_pub.publish(String(data=json.dumps(
                 {"map_id": self._policy_map_id, "zones": self.speed_zones}, allow_nan=False)))
+
+    @synchronized
+    def collision_callback(self, msg):
+        action = int(msg.action_type)
+        if action == 0:
+            if self._obstacle_action != 0:
+                self._obstacle_clear_since = time.monotonic()
+        else:
+            self._obstacle_clear_since = None
+        self._obstacle_action = action
 
     @synchronized
     def alignment_callback(self, msg):
@@ -623,6 +650,9 @@ class ROSBridgeNode(Node):
         if not self.safety_manager.estop_active:
             if self._requires_map_policy() and not self._policy_ready():
                 self._trigger_estop("Map policy is stale or not approved; motion inhibited.")
+            elif self._active_navigation is not None and self.get_parameter("require_health").value and (
+                    now-self._health_received>2.0 or not self.telemetry["hardware_health"].get("ready", False)):
+                self._trigger_estop("Required health lost during navigation.")
             elif not valid and (self._active_navigation is not None or
                               (self.geofence_manager.enabled and self.safety_manager.can_move())):
                 self._trigger_estop('Localization unavailable or stale. Navigation stopped.')
@@ -634,6 +664,7 @@ class ROSBridgeNode(Node):
             self.cmd_vel_pub.publish(Twist())
         self._check_arrival()
         self._check_capture()
+        self._check_obstacle_hold()
 
     @staticmethod
     def _response(action, success, message):
@@ -689,6 +720,8 @@ class ROSBridgeNode(Node):
             map_id = self._active_map_id()
             if not map_id or data.get("map_id") != map_id:
                 return self._response(action, False, "Command map_id must match the fresh active map")
+            if self._map_transition_blocked and action not in ("reset_map_policy", "load_mission"):
+                return self._response(action, False, "Reset or restore the changed map policy first")
             if action != "save_mission" and not self.safety_manager.estop_active:
                 return self._response(action, False, "Assert software stop before policy editing")
             if action == "set_dock":
@@ -910,8 +943,12 @@ class ROSBridgeNode(Node):
             return False, 'A running mission is required to pause.'
         if operation.get("capture_pending") or operation.get("arrival_pending"):
             return False, "Arrival/capture verification in progress; cancel if needed"
+        return self._pause_operation(operation)
+
+    def _pause_operation(self, operation):
         operation.update(pausing=True, cancelling=True, failure=False)
-        self.mission_manager.state = 'PAUSING'
+        if operation["kind"] == "mission":
+            self.mission_manager.state = 'PAUSING'
         self.navigation.update(state='PAUSING', message='Waiting for Nav2 to stop.')
         handle = operation.get('handle')
         if handle is not None and not operation.get('cancel_sent'):
@@ -927,14 +964,62 @@ class ROSBridgeNode(Node):
     @synchronized
     def resume_mission(self):
         operation = self._active_navigation
-        if operation is None or not operation.get('paused'):
+        if operation is None or operation["kind"] != "mission" or not operation.get('paused'):
             return False, 'Wait for a paused mission before resuming.'
+        if operation.get("obstacle_hold") is not None:
+            return False, "Automatic obstacle hold is active; cancel if intervention is needed"
+        return self._resume_operation(operation)
+
+    def _resume_operation(self, operation):
         valid, message = self._can_start_navigation(operation['targets'][operation['index']:], resuming=True)
-        if not valid:return False, message
+        if not valid:
+            return False, message
         operation.update(paused=False, pausing=False, cancelling=False)
-        self.mission_manager.state = 'RUNNING'
-        self.mission_manager.message = f"Resuming waypoint {operation['index'] + 1}."
+        if operation["kind"] == "mission":
+            self.mission_manager.state = 'RUNNING'
+            self.mission_manager.message = f"Resuming waypoint {operation['index'] + 1}."
         return self._dispatch_target(operation)
+
+    def _check_obstacle_hold(self):
+        if not self.get_parameter("obstacle_hold_enabled").value or not self.get_parameter("use_sim_time").value:
+            return
+        operation = self._active_navigation
+        if operation is None or self.safety_manager.estop_active:
+            return
+        now=time.monotonic()
+        if operation.get("obstacle_hold") is None:
+            if (self._obstacle_action != 1 or operation.get("paused") or operation.get("cancelling")
+                    or operation.get("arrival_pending") or operation.get("capture_pending")):
+                return
+            if operation.get("hold_index") != operation["index"]:
+                operation.update(hold_index=operation["index"], hold_attempts=0)
+            operation["hold_attempts"] += 1
+            if operation["hold_attempts"] > 3:
+                self._trigger_estop("Obstacle hold retry limit exceeded.")
+                return
+            operation["obstacle_hold"] = now
+            self._obstacle_clear_since = None
+            self._pause_operation(operation)
+            return
+        timeout=float(self.get_parameter("obstacle_hold_timeout_s").value)
+        dwell=float(self.get_parameter("obstacle_clear_dwell_s").value)
+        if not (math.isfinite(timeout) and math.isfinite(dwell) and 1<=dwell<=timeout<=300):
+            self._trigger_estop("Invalid obstacle hold policy.")
+            return
+        ready=False
+        if operation.get("paused") and self._obstacle_action == 0:
+            ready,_=self._can_start_navigation(operation["targets"][operation["index"]:], resuming=True)
+            if self._requires_map_policy():
+                ready = ready and self._api_lease_active and now-self._api_lease_time <= .5
+        decision=hold_decision(now,operation["obstacle_hold"],self._obstacle_clear_since,
+                               bool(operation.get("paused")),ready,timeout,dwell)
+        if decision=="abort":
+            self._trigger_estop("Obstacle hold timeout: defer or approve an alternative route.")
+        elif decision=="resume":
+            operation.pop("obstacle_hold",None)
+            success,message=self._resume_operation(operation)
+            if not success:
+                self._trigger_estop("Obstacle resumption refused: "+message)
 
     def _dispatch_target(self, operation):
         target = dict(operation['targets'][operation['index']])
@@ -1004,9 +1089,12 @@ class ROSBridgeNode(Node):
             return
         if operation.get('pausing'):
             operation.update(paused=True, pausing=False, cancelling=False, handle=None, cancel_sent=False)
-            self.mission_manager.state = 'PAUSED'
-            self.mission_manager.message = 'Mission paused; resume continues the current waypoint.'
-            self.navigation.update(state='PAUSED', message=self.mission_manager.message)
+            message = ("Obstacle hold; awaiting explicit clear state." if operation.get("obstacle_hold") is not None
+                       else "Mission paused; resume continues the current waypoint.")
+            if operation["kind"] == "mission":
+                self.mission_manager.state = 'PAUSED'
+                self.mission_manager.message = message
+            self.navigation.update(state='PAUSED', message=message)
             return
         if operation['cancelling']:
             state = 'FAILED' if operation.get('failure') else 'CANCELLED'
@@ -1118,6 +1206,7 @@ class ROSBridgeNode(Node):
             if operation.get("capture_completed_index") != operation["index"]:
                 map_id = self._active_map_id()
                 if not map_id:
+                    operation["capture_pending"] = True
                     self._trigger_estop("Cannot capture without a fresh map ID")
                     return
                 operation.update(capture_pending=True, capture_map_id=map_id,
@@ -1160,6 +1249,7 @@ class ROSBridgeNode(Node):
                            'gps_alignment': self._gps_alignment(),
                            'map_id': self._active_map_id(), 'map_policy_ready': self._policy_ready(),
                            'speed_zones': self.speed_zones, 'map_transition_blocked': self._map_transition_blocked,
+                           'collision_action': self._obstacle_action,
                            'velocity': self.telemetry['velocity'], 'mode': self.safety_manager.mode,
                            'estop': self.safety_manager.estop_active, 'mission': self.mission_manager.get_status(),
                            'geofence': self.geofence_manager.get_status(), 'localization': self.telemetry['localization'],
