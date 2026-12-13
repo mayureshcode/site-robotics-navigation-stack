@@ -132,6 +132,9 @@ class ROSBridgeNode(Node):
         self._pending_map=None
         self._slam_grid_digest=None
         self._verified_grid_digest=None
+        self._guard_status={}
+        self._guard_received=-math.inf
+        self.declare_parameter('guard_status_topic','/motion_gateway/guard_status')
         self.declare_parameter("obstacle_hold_enabled", False)
         self.declare_parameter("obstacle_hold_timeout_s", 60.0)
         self.declare_parameter("obstacle_clear_dwell_s", 1.0)
@@ -198,10 +201,12 @@ class ROSBridgeNode(Node):
                                  self.battery_callback, qos_profile_sensor_data)
         self.create_subscription(String, "/niihan/gnss/alignment", self.alignment_callback, 10)
         self.create_subscription(String,"/niihan/localizer/status",self.localizer_status,10)
+        if self.hardened:
+            self.create_subscription(String,self.get_parameter("guard_status_topic").value,self.guard_status,10)
         self.create_subscription(CollisionMonitorState, "/niihan/collision_state", self.collision_callback, 10)
         self.nav_to_pose_client = ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self._nav2_lifecycle = {name:{'client':self.create_client(GetState,'/'+name+'/get_state'), 'active':False, 'received':0., 'requested':0., 'future':None}
-                                for name in ('controller_server','planner_server','bt_navigator','behavior_server','velocity_smoother','collision_monitor')}
+                                for name in ('controller_server','planner_server','bt_navigator','behavior_server','velocity_smoother','collision_monitor','smoother_server','waypoint_follower')}
         # A paused /clock must not freeze the manual watchdog or localization stop.
         self._steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.05, self.safety_loop, clock=self._steady_clock)
@@ -342,7 +347,7 @@ class ROSBridgeNode(Node):
             if not all(math.isfinite(value) for value in values) or sum(v * v for v in values[3:]) < 1e-12:
                 return False
             roll, pitch, yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
-            if self.hardened:
+            if getattr(self,'hardened',False):
                 current=(translation.x,translation.y,yaw)
                 if self._last_checked_stamp is not None and stamp != self._last_checked_stamp:
                     dt=stamp-self._last_checked_stamp
@@ -427,6 +432,25 @@ class ROSBridgeNode(Node):
                 self._match_pending_map()
         except (ValueError, TypeError):
             pass
+
+    @synchronized
+    def guard_status(self,msg):
+        try:
+            data=json.loads(msg.data)
+            if not isinstance(data,dict) or not all(isinstance(data.get(k),bool) for k in
+                                                    ("latched","enabled","prerequisites","intent")):
+                raise ValueError("Invalid guard status")
+            self._guard_status=data
+            self._guard_received=time.monotonic()
+        except (ValueError,TypeError):
+            self._guard_status={}
+            self._guard_received=-math.inf
+
+    def _guard_ready(self):
+        return (time.monotonic()-self._guard_received<=.5
+                and self._guard_status.get("enabled") is True
+                and self._guard_status.get("latched") is False
+                and self._guard_status.get("prerequisites") is True)
 
     @synchronized
     def localizer_status(self,msg):
@@ -733,6 +757,9 @@ class ROSBridgeNode(Node):
             elif (self.hardened or self._active_navigation is not None) and self.get_parameter("require_health").value and (
                     now-self._health_received>2.0 or not self.telemetry["hardware_health"].get("ready", False)):
                 self._trigger_estop("Required health lost during navigation.")
+            elif self.hardened and (self._active_navigation is not None or
+                    (self.safety_manager.mode=="MANUAL" and self.safety_manager.can_move())) and not self._guard_ready():
+                self._trigger_estop("Motion gateway not armed or fault latched.")
             elif self.hardened and self.telemetry["slam"].get("mode")=="saved-map localization" and (
                     not self._localizer_ok or now-self._localizer_received>1.5):
                 self._trigger_estop("Saved-map registration unavailable.")
@@ -768,6 +795,8 @@ class ROSBridgeNode(Node):
         if action in ('joystick', 'nav_goal', 'start_mission', 'resume_mission', 'return_to_dock') and self.get_parameter('require_health').value:
             if time.monotonic() - self._health_received > 2.0 or not self.telemetry.get('hardware_health', {}).get('ready', False):
                 return self._response(action, False, 'Motion inhibited: required sensor/drive health is unavailable.')
+        if self.hardened and action in ("joystick","nav_goal","start_mission","resume_mission","return_to_dock") and not self._guard_ready():
+            return self._response(action,False,"Simulation gateway not armed; inspect guard status and explicitly reset while idle")
         if action == "get_robot_info":
             return {"type": "robot_info", **self._robot_info()}
         if action == "get_gps_alignment":
@@ -988,6 +1017,8 @@ class ROSBridgeNode(Node):
     def _can_start_navigation(self, targets, resuming=False):
         if self._requires_map_policy() and not self._policy_ready():
             return False, "Map policy is not approved"
+        if self.hardened and not self._guard_ready():
+            return False, "Motion gateway not armed"
         if self.hardened and self.telemetry["slam"].get("mode")=="saved-map localization" and (
                 not self._localizer_ok or time.monotonic()-self._localizer_received>1.5):
             return False, "Saved-map registration unavailable"
@@ -1346,6 +1377,7 @@ class ROSBridgeNode(Node):
                            'map_id': self._active_map_id(), 'map_policy_ready': self._policy_ready(),
                            'speed_zones': self.speed_zones, 'map_transition_blocked': self._map_transition_blocked,
                            'collision_action': self._obstacle_action,
+                           'motion_guard': {**self._guard_status,'fresh':time.monotonic()-self._guard_received<=.5} if self.hardened else None,
                            'velocity': self.telemetry['velocity'], 'mode': self.safety_manager.mode,
                            'estop': self.safety_manager.estop_active, 'mission': self.mission_manager.get_status(),
                            'geofence': self.geofence_manager.get_status(), 'localization': self.telemetry['localization'],

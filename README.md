@@ -84,3 +84,7 @@ See [SOURCE_PROVENANCE.json](SOURCE_PROVENANCE.json), [dependencies.repos](depen
 ## Industrial API integration candidate
 
 See [industrial integration contract and launch guide](docs/INDUSTRIAL_API_INTEGRATION.md). The feature branch adds client API extensions, map-bound persistence, control lease and optional spatial gateway limits. These changes are not part of the earlier simulation-tested checkpoint; run fresh acceptance tests. Physical preview output remains disabled.
+
+## Physical deployment hardening (simulation-first)
+
+See [the hardening guide and release gates](docs/PHYSICAL_DEPLOYMENT_HARDENING.md). This branch introduces application-level fail-closed guards; no physical actuation is authorized. The supplied simulation console requires a simulation-clock API. Hardware commissioning and Docker acceptance remain separate gates.

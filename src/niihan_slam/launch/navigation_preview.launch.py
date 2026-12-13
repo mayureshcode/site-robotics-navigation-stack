@@ -91,7 +91,7 @@ def stack(context):
         if mode=='localization':
             nodes.append(node('niihan_slam','saved_localizer','saved_map_localizer',[{'map_file':str(map_file),'initial_x':float(arg('initial_x')),'initial_y':float(arg('initial_y')),'initial_yaw':float(arg('initial_yaw')),'cloud_topic':arg('cloud_topic')}]))
         if arg('dashboard').lower()=='true':
-            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened}]))
+            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened,'guard_status_topic':arg('guard_status_topic')}]))
         print('NAVIGATION INTEGRATION PREVIEW: physical drive disabled; no motor command topic exposed.',flush=True)
         return nodes
     except Exception:
@@ -99,5 +99,5 @@ def stack(context):
 
 
 def generate_launch_description():
-    defaults={'nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false'}
+    defaults={'nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false','guard_status_topic':'/motion_gateway/guard_status'}
     return LaunchDescription([DeclareLaunchArgument('glim_config_dir'),DeclareLaunchArgument('site_identity_file')]+[DeclareLaunchArgument(k,default_value=v) for k,v in defaults.items()]+[OpaqueFunction(function=stack)])

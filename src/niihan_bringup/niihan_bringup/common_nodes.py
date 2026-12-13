@@ -103,7 +103,8 @@ class HealthSupervisor(Node):
         self.last = {}
         self.stamps = {}
         self.hardened = parameter(self, 'hardened_mode', False)
-        self.require_wheel = self.hardened or parameter(self, 'require_wheel_feedback', False)
+        wheel_requested = parameter(self, 'require_wheel_feedback', False)
+        self.require_wheel = self.hardened or wheel_requested
         self.require_safety_input = parameter(self, 'require_safety_input', False)
         self.safety_ok = False
         self.start = time.monotonic()
@@ -198,7 +199,7 @@ class MotionGateway(Node):
         # This repository has no commissioned physical driver. Never enable
         # the hardened gateway for physical motion from an unapproved profile.
         if self.state.enabled and not self.get_parameter('use_sim_time').value:
-            raise ValueError('Hardened enabled output is simulation-only pending physical commissioning')
+            raise ValueError('Enabled output is simulation-only pending physical commissioning')
         self.guard=FaultLatch()
         self.estop_seen=False
         if self.hardened: self.state.estop=True
@@ -238,6 +239,7 @@ class MotionGateway(Node):
             self.last_tick=time.monotonic()
             self.area=None
             self.intent_since=-math.inf
+            self.last_guard_report=-math.inf
             self.zone_margin=max(self.zone_margin,approach_margin(
                 parameter(self,'simulation_footprint_radius',.45),
                 parameter(self,'simulation_pose_uncertainty',.05),self.max_linear,
@@ -408,9 +410,11 @@ class MotionGateway(Node):
             angular=cap_increase(self.last_output[1],angular,self.angular_accel,dt)
             self.last_output=(linear,angular)
             self.last_tick=now
-            self.guard_pub.publish(String(data=json.dumps({"latched":self.guard.latched,
-                "reason":self.guard.reason,"intent":self.intent,"enabled":self.state.enabled,
-                "prerequisites":prerequisites,"command":[linear,angular]})))
+            if now-self.last_guard_report>=.1:
+                self.guard_pub.publish(String(data=json.dumps({"latched":self.guard.latched,
+                    "reason":self.guard.reason,"intent":self.intent,"enabled":self.state.enabled,
+                    "prerequisites":prerequisites,"command":[linear,angular]})))
+                self.last_guard_report=now
         msg=Twist()
         msg.linear.x=linear
         msg.angular.z=angular

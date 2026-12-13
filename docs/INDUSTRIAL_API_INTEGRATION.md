@@ -1,5 +1,7 @@
 # Industrial integration candidate (Jazzy)
 
+**Hardening branch:** read [PHYSICAL_DEPLOYMENT_HARDENING.md](PHYSICAL_DEPLOYMENT_HARDENING.md) first. Its simulation startup, explicit reset and conservative recovery rules supersede older obstacle-resume and gateway instructions below.
+
 This branch extends the existing standalone navigation stack. It is an integration
 candidate, not a commissioned vehicle or a safety-certified controller.
 Physical actuation remains hard-disabled in navigation_preview.launch.py.

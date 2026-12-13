@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "commissioning_status": "UNMEASURED_TEMPLATE_NOT_APPROVED",
+  "robot": {
+    "serial": null,
+    "board_id": null,
+    "mass_kg": null,
+    "payload_kg": null,
+    "length_m": null,
+    "width_m": null,
+    "height_m": null,
+    "wheel_diameter_m": null,
+    "track_width_m": null,
+    "gear_ratio": null,
+    "encoder_counts_per_rev": null,
+    "footprint_polygon": null
+  },
+  "controller": {
+    "architecture": null,
+    "os": null,
+    "ros_distribution": null,
+    "ram_bytes": null,
+    "storage_bytes": null,
+    "thermal_limits": null
+  },
+  "drive": {
+    "transport": null,
+    "device": null,
+    "protocol_version": null,
+    "firmware_revision": null,
+    "watchdog_ms": null,
+    "enable_feedback": null,
+    "fault_feedback": null,
+    "max_linear_mps": null,
+    "max_angular_radps": null,
+    "acceleration_mps2": null,
+    "measured_min_braking_deceleration_mps2": null,
+    "measured_worst_case_latency_s": null,
+    "braking_evidence": null
+  },
+  "sensors": {
+    "lidar_model": null,
+    "lidar_extrinsics": null,
+    "lidar_coverage_evidence": null,
+    "imu_model": null,
+    "imu_extrinsics": null,
+    "clock_sync_evidence": null,
+    "wheel_feedback_evidence": null,
+    "cliff_sensor_evidence": null,
+    "gnss_alignment_evidence": null,
+    "camera_calibration_evidence": null,
+    "bms_interface": null
+  },
+  "safety": {
+    "risk_assessment": null,
+    "independent_estop_evidence": null,
+    "protective_scanner_evidence": null,
+    "stop_reset_evidence": null,
+    "commissioning_approval": null
+  }
+}
