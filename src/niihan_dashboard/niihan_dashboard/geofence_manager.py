@@ -5,8 +5,27 @@ import math
 class GeofenceManager:
     def __init__(self):
         self.polygon = []
-        self.enabled = False
+        self._boundary_enabled = False
+        self.no_go_zones = []
         self.frame = 'map'
+
+    @property
+    def enabled(self):
+        return self._boundary_enabled or bool(self.no_go_zones)
+
+    def set_no_go_zones(self, polygons):
+        if not isinstance(polygons, list) or len(polygons) > 32:
+            raise ValueError('Expected at most 32 no-go polygons')
+        zones = []
+        for polygon in polygons:
+            if not isinstance(polygon, list) or len(polygon) > 128:
+                raise ValueError('Invalid no-go polygon')
+            zone = GeofenceManager()
+            valid, message = zone.set_geofence(polygon)
+            if not valid:
+                raise ValueError(message)
+            zones.append(zone)
+        self.no_go_zones = zones
 
     @staticmethod
     def _is_finite(point):
@@ -63,17 +82,22 @@ class GeofenceManager:
                 if self._do_segments_intersect(cleaned[i], cleaned[(i + 1) % n], cleaned[j], cleaned[(j + 1) % n]):
                     return False, 'Geofence polygon is self-intersecting.'
         self.polygon = cleaned
-        self.enabled = True
+        self._boundary_enabled = True
         return True, 'Geofence updated.'
 
     def clear_geofence(self):
         self.polygon = []
-        self.enabled = False
+        self._boundary_enabled = False
 
     def is_robot_inside(self, x, y, margin=0.0):
         if not math.isfinite(x) or not math.isfinite(y):
             return False
-        if not self.enabled or not self.polygon:
+        for zone in self.no_go_zones:
+            if zone.is_robot_inside(x, y) or any(
+                    self._point_segment_distance(x, y, a, zone.polygon[(i+1) % len(zone.polygon)]) <= margin
+                    for i, a in enumerate(zone.polygon)):
+                return False
+        if not self._boundary_enabled or not self.polygon:
             return True
         inside = False
         on_boundary = False
@@ -105,10 +129,18 @@ class GeofenceManager:
         return True, 'Mission is valid.'
 
     def keepout_mask(self, width, height, resolution, origin_x, origin_y, origin_yaw, margin):
-        """Cell-center mask, inflated conservatively by half a cell diagonal."""
+        """Union of boundary exclusion and individual no-go masks."""
         import numpy as np
-        if not self.enabled:
-            return [0] * (width * height)
+        args = (width, height, resolution, origin_x, origin_y, origin_yaw, margin)
+        result = np.zeros(width * height, dtype=np.int8)
+        if self._boundary_enabled:
+            result = np.maximum(result, self._polygon_mask(*args))
+        for zone in self.no_go_zones:
+            result = np.maximum(result, zone._polygon_mask(*args, forbid_inside=True))
+        return result.tolist()
+
+    def _polygon_mask(self, width, height, resolution, origin_x, origin_y, origin_yaw, margin, forbid_inside=False):
+        import numpy as np
         c, s = math.cos(origin_yaw), math.sin(origin_yaw)
         local = []
         for point in self.polygon:
@@ -129,8 +161,10 @@ class GeofenceManager:
                 fraction = np.clip(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
                 distance2 = (x - ax - fraction * dx) ** 2 + (y - ay - fraction * dy) ** 2
                 boundary |= distance2 <= clearance2
-            result[start:start + len(y)] = np.where(inside & ~boundary, 0, 100)
+            blocked = (inside if forbid_inside else ~inside) | boundary
+            result[start:start + len(y)] = np.where(blocked, 100, 0)
         return result.ravel().tolist()
 
     def get_status(self):
-        return {'enabled': self.enabled, 'vertices': len(self.polygon), 'polygon': self.polygon}
+        return {'enabled': self.enabled, 'vertices': len(self.polygon), 'polygon': self.polygon,
+                'no_go_zones': [zone.polygon for zone in self.no_go_zones]}

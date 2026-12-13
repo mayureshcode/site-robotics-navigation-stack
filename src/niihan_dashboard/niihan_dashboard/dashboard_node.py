@@ -8,6 +8,9 @@ import os
 import json
 import signal
 import sys
+import uuid
+from pathlib import Path
+from niihan_dashboard.industrial_api import ControlSession, envelope
 from ament_index_python.packages import get_package_share_directory
 from niihan_dashboard.ros_bridge import ROSBridgeNode
 
@@ -17,13 +20,98 @@ class ReusableTCPServer(socketserver.TCPServer):
 class DashboardServer:
     def __init__(self):
         self.ros_node = None
+        self.security = None
+
+    def configure_security(self, bind_host):
+        config = os.environ.get("NIIHAN_API_SECURITY_CONFIG")
+        if bind_host not in ("127.0.0.1", "::1", "localhost"):
+            raise ValueError("Dashboard must bind to loopback; use an authenticated TLS proxy")
+        if config:
+            state = os.environ.get("NIIHAN_API_STATE_DIR")
+            if not state:
+                raise ValueError("NIIHAN_API_STATE_DIR is required in secured mode")
+            self.security = ControlSession(json.loads(Path(config).read_text()),
+                                           Path(state) / "command-audit.sqlite")
+
+    def stop_owner(self, connection):
+        if self.security and self.security.release(connection):
+            self.ros_node.process_command({"action": "estop"})
+
+    def expire_owner(self):
+        if self.security and self.security.expired():
+            self.stop_owner(self.security.owner)
+
+    def secured_command(self, cmd, principal, role, connection):
+        if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
+            return {"type": "command_response", "success": False, "message": "Invalid command"}
+        action = cmd["action"]
+        request_id = cmd.get("request_id")
+        def response(ok, message, **fields):
+            return {"type": "command_response", "action": action, "request_id": request_id,
+                    "success": ok, "message": message, **fields}
+        self.expire_owner()
+        if action in ("get_map", "get_robot_info"):
+            return dict(self.ros_node.process_command(cmd), request_id=request_id)
+        if role != "operator":
+            return response(False, "Operator role required")
+        # A stop is never delayed by audit IO or ownership checks.
+        if action == "estop":
+            stopped = self.ros_node.process_command({"action": "estop"})
+        try:
+            if not self.security.begin(principal, request_id, action):
+                return response(False, "Duplicate request_id; inspect telemetry, do not replay")
+            if action == "acquire_control":
+                ok = self.security.acquire(connection)
+                result = response(ok, "Control granted" if ok else "Another connection owns control")
+            elif action == "renew_control":
+                ok = self.security.owns(connection) and self.security.acquire(connection)
+                result = response(ok, "Lease renewed" if ok else "No active lease")
+            elif action == "release_control":
+                ok = self.security.owns(connection)
+                if ok:
+                    self.stop_owner(connection)
+                result = response(ok, "Control released; stop asserted" if ok else "No active lease")
+            elif action == "estop":
+                result = dict(stopped, request_id=request_id)
+            elif not self.security.owns(connection):
+                result = response(False, "Acquire and renew exclusive control first")
+            else:
+                result = self.ros_node.process_command(cmd)
+                result = dict(result, request_id=request_id) if result else response(True, "Command handled")
+            self.security.finish(principal, request_id, result)
+            return result
+        except Exception:
+            self.ros_node.process_command({"action": "estop"})
+            self.security.release(connection)
+            return response(False, "Command rejected; stop asserted (audit or command error)")
 
     async def ws_handler(self, websocket):
         ws_lock = asyncio.Lock()
+        connection = uuid.uuid4().hex
+        principal = role = None
+        if self.security:
+            try:
+                auth = json.loads(await asyncio.wait_for(websocket.recv(), timeout=5))
+                if not isinstance(auth, dict) or auth.get("action") != "authenticate":
+                    raise ValueError("Authenticate first")
+                principal = auth.get("principal")
+                role = self.security.authenticate(principal, auth.get("token"))
+                if role is None:
+                    raise ValueError("Authentication failed")
+            except (ValueError, TypeError, asyncio.TimeoutError, websockets.exceptions.ConnectionClosed):
+                await websocket.close(code=1008, reason="Authentication required")
+                return
 
         async def safe_send(msg):
             async with ws_lock:
-                await websocket.send(msg)
+                payload = json.loads(msg)
+                node = self.ros_node
+                payload = envelope(payload, node.get_clock().now().nanoseconds / 1e9,
+                                   bool(node.get_parameter("use_sim_time").value))
+                await websocket.send(json.dumps(payload))
+
+        if self.security:
+            await safe_send(json.dumps({"type": "authentication", "success": True, "role": role}))
 
         async def send_telemetry():
             last_map_generation = -1
@@ -34,6 +122,7 @@ class DashboardServer:
             while True:
                 if self.ros_node:
                     try:
+                        self.expire_owner()
                         telemetry_str = self.ros_node.get_telemetry_json()
                         await safe_send(telemetry_str)
 
@@ -55,10 +144,10 @@ class DashboardServer:
                             await safe_send(pc_str)
                             last_pc_gen = self.ros_node.pc_generation
 
-                        if self.ros_node.latest_image and self.ros_node.image_generation != last_img_gen:
-                            cam_msg = json.dumps({"type": "camera", "image": self.ros_node.latest_image})
+                        generation, cam_msg = self.ros_node.get_camera_snapshot()
+                        if cam_msg and generation != last_img_gen:
                             await safe_send(cam_msg)
-                            last_img_gen = self.ros_node.image_generation
+                            last_img_gen = generation
 
                     except websockets.exceptions.ConnectionClosed:
                         break
@@ -70,24 +159,29 @@ class DashboardServer:
                     if self.ros_node:
                         try:
                             cmd = json.loads(message)
-                            response = self.ros_node.process_command(cmd)
+                            response = (self.secured_command(cmd, principal, role, connection)
+                                        if self.security else self.ros_node.process_command(cmd))
                             if response:
                                 await safe_send(json.dumps(response))
                         except json.JSONDecodeError:
-                            self.ros_node.get_logger().error(f"Malformed JSON command received: {message}")
+                            self.ros_node.get_logger().error("Malformed JSON command received")
                             await safe_send(json.dumps({"error": "Malformed JSON command"}))
                         except Exception as e:
                             self.ros_node.get_logger().error(f"Error processing command: {e}")
-                            await safe_send(json.dumps({"error": str(e)}))
+                            await safe_send(json.dumps({"error": "Command processing failed"}))
             except websockets.exceptions.ConnectionClosed:
                 pass
 
         # Run tasks and cancel the other if one finishes
         t1 = asyncio.create_task(send_telemetry())
         t2 = asyncio.create_task(receive_commands())
-        done, pending = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
+        try:
+            await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self.stop_owner(connection)
+            for task in (t1, t2):
+                task.cancel()
+            await asyncio.gather(t1, t2, return_exceptions=True)
 
 # Global reference to httpd so we can shut it down
 httpd_server = None
@@ -116,6 +210,15 @@ def main(args=None):
     ros_node = ROSBridgeNode()
     ros_node.declare_parameter("bind_host", "127.0.0.1")
     bind_host = ros_node.get_parameter("bind_host").value
+    dashboard_server = DashboardServer()
+    dashboard_server.ros_node = ros_node
+    dashboard_server.configure_security(bind_host)
+    if dashboard_server.security:
+        from rclpy.parameter import Parameter
+        results = ros_node.set_parameters([Parameter("require_health", value=True)])
+        if not all(result.successful for result in results):
+            raise RuntimeError("Cannot enable health gate")
+        ros_node.process_command({"action": "estop"})
     ros_thread = threading.Thread(target=rclpy.spin, args=(ros_node,), daemon=True)
     ros_thread.start()
 
@@ -123,9 +226,6 @@ def main(args=None):
     web_dir = os.path.join(pkg_dir, 'web')
     http_thread = threading.Thread(target=serve_static, args=(web_dir, 8080, bind_host), daemon=True)
     http_thread.start()
-
-    dashboard_server = DashboardServer()
-    dashboard_server.ros_node = ros_node
 
     loop = asyncio.get_event_loop()
     stop_event = asyncio.Event()
@@ -146,6 +246,8 @@ def main(args=None):
     finally:
         if httpd_server:
             httpd_server.server_close()
+        if dashboard_server.security:
+            dashboard_server.security.close()
         ros_node.destroy_node()
         rclpy.try_shutdown()
 

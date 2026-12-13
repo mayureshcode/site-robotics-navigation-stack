@@ -1,0 +1,44 @@
+import hashlib
+import json
+import pytest
+from niihan_dashboard.industrial_api import ControlSession, MissionStore, battery_payload, envelope
+
+def test_map_bound_plan_roundtrip(tmp_path):
+    store = MissionStore(tmp_path)
+    store.save("route-1", "map-a", [{"x": 1, "y": 2, "z": 0}], {"polygon": []})
+    assert store.load("route-1", "map-a")["waypoints"][0]["x"] == 1
+    with pytest.raises(ValueError):
+        store.load("route-1", "map-b")
+    with pytest.raises(ValueError):
+        store.save("../escape", "map-a", [], {})
+    with pytest.raises(ValueError):
+        store.save("missing", None, [], {})
+
+def test_battery_never_fabricates_unknown():
+    assert battery_payload(float("nan"), 0, True)["percentage"] is None
+    assert battery_payload(.75, 1, False)["percentage"] is None
+    assert battery_payload(.75, 1, True) == {"available": True, "percentage": 75.0, "charging_state": "charging"}
+    assert envelope({"type": "map"}, 1.2, True)["clock_type"] == "simulation"
+
+def test_exclusive_lease_and_durable_replay_rejection(tmp_path):
+    token = "x" * 48
+    cfg = {"principals": {"alice": {"role": "operator", "token_sha256": hashlib.sha256(token.encode()).hexdigest()}}}
+    now = [0.]
+    path = tmp_path / "audit.sqlite"
+    session = ControlSession(cfg, path, lambda: now[0])
+    assert session.authenticate("alice", token) == "operator"
+    assert session.authenticate("alice", "wrong") is None
+    assert session.acquire("one")
+    assert not session.acquire("two")
+    now[0] = 4.
+    assert session.expired()
+    assert not session.acquire("two")
+    assert session.release("one")
+    assert session.acquire("two")
+    assert session.begin("alice", "request-1", "start_mission")
+    session.finish("alice", "request-1", {"success": True})
+    assert not session.begin("alice", "request-1", "start_mission")
+    session.close()
+    session = ControlSession(cfg, path)
+    assert not session.begin("alice", "request-1", "start_mission")
+    session.close()

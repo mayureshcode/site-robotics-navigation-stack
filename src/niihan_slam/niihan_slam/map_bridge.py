@@ -1,5 +1,5 @@
 """Publish base odometry and a conservative flat-site map from estimated 3D poses."""
-import json,math,time,copy,uuid
+import json,math,time,copy,uuid,hashlib
 from pathlib import Path
 import numpy as np
 import rclpy
@@ -22,6 +22,19 @@ class MapBridge(Node):
         self.directory=Path(param('output_directory','/tmp/niihan_map'))
         self.mapping=param('mapping',True);self.ground=param('ground_z',-.145)
         self.environment=param('environment_id','');self.loaded_file=param('map_file','');self.last_saved=None;self.save_error=None
+        # A fresh mapping origin must never inherit a previous route's identity.
+        self.map_id = str(uuid.uuid4())
+        if not self.mapping:
+            if not self.loaded_file:
+                raise ValueError("Saved localization requires a checkpoint")
+            with np.load(self.loaded_file, allow_pickle=False) as saved:
+                if "map_id" in saved:
+                    self.map_id = str(uuid.UUID(str(saved["map_id"].item())))
+                else:
+                    # Old checkpoints get deterministic identities, not a reused site name.
+                    with Path(self.loaded_file).open("rb") as stream:
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    self.map_id = str(uuid.uuid5(uuid.NAMESPACE_OID, digest))
         self.ground_initialized=False
         self.grid=Grid(param('resolution',.1));self.points={};self.last=None;self.received=0.;self.gyro=0.;self.cloud_stamp=None
         self.tf=Buffer(node=self);self.listener=TransformListener(self.tf,self)
@@ -89,14 +102,14 @@ class MapBridge(Node):
             from niihan_description.pointcloud_message import _make_pointcloud2
             points=np.array(list(self.points.values()),dtype=np.float32)
             self.cloud_pub.publish(_make_pointcloud2(points[::max(1,len(points)//30000)],'map',self.cloud_stamp))
-        status={'backend':'GLIM CPU','mode':'mapping' if self.mapping else 'saved-map localization','odometry_fresh':time.monotonic()-self.received<2.,'map_points':len(self.points),'simulation':bool(self.get_parameter('use_sim_time').value),'environment_id':self.environment,'map_checkpoint_ready':bool(self.last_saved or self.loaded_file),'save_error':self.save_error,'projection':'flat-ground; no slope/drop-off certification'}
+        status={'backend':'GLIM CPU','mode':'mapping' if self.mapping else 'saved-map localization','odometry_fresh':time.monotonic()-self.received<2.,'map_points':len(self.points),'simulation':bool(self.get_parameter('use_sim_time').value),'environment_id':self.environment,'map_id':self.map_id,'map_checkpoint_ready':bool(self.last_saved or self.loaded_file),'save_error':self.save_error,'projection':'flat-ground; no slope/drop-off certification'}
         self.status.publish(String(data=json.dumps(status)))
     def save(self,request,response):
         if not self.mapping:
             response.success=bool(self.loaded_file and Path(self.loaded_file).is_file());response.message='Existing map retained' if response.success else 'No saved map';return response
         if not self.points:response.success=False;response.message='No estimated map to save';return response
         self.directory.mkdir(parents=True,exist_ok=True)
-        path=checkpoint(self.directory,points=np.array(list(self.points.values())),grid=self.grid.data(),resolution=self.grid.resolution,origin=self.grid.origin,ground_z=self.ground)
+        path=checkpoint(self.directory,points=np.array(list(self.points.values())),grid=self.grid.data(),resolution=self.grid.resolution,origin=self.grid.origin,ground_z=self.ground,map_id=np.array(self.map_id))
         import yaml
         data=self.grid.data();image=np.full(data.shape,205,dtype=np.uint8);image[data==0]=254;image[data==100]=0
         atomic_bytes(self.directory/'map.pgm',f'P5\n{self.grid.size} {self.grid.size}\n255\n'.encode()+np.flipud(image).tobytes())

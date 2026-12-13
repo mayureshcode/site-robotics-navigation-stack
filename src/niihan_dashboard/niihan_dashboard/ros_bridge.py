@@ -3,6 +3,8 @@ import copy
 from functools import wraps
 import json
 import math
+import os
+from pathlib import Path
 import threading
 import time
 
@@ -15,7 +17,7 @@ from rclpy.action import ActionClient
 from rclpy.qos import QoSProfile, QoSDurabilityPolicy, qos_profile_sensor_data
 from geometry_msgs.msg import Twist, PoseStamped
 from nav_msgs.msg import Odometry, OccupancyGrid
-from sensor_msgs.msg import JointState, Imu, Image, PointCloud2, NavSatFix
+from sensor_msgs.msg import JointState, Imu, Image, PointCloud2, NavSatFix, BatteryState
 from std_msgs.msg import Bool, String
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.msg import CostmapFilterInfo
@@ -28,6 +30,7 @@ from cv_bridge import CvBridge
 from niihan_dashboard.safety_manager import SafetyManager
 from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
+from niihan_dashboard.industrial_api import MissionStore, battery_payload
 
 
 def synchronized(method):
@@ -104,6 +107,19 @@ class ROSBridgeNode(Node):
         self.joint_state_json = None
         self.joint_state_generation = 0
         self.latest_image = None
+        self.camera_metadata = {}
+        self._image_received = -math.inf
+        self._battery = None
+        self._battery_received = -math.inf
+        self._slam_identity = None
+        self._slam_received = -math.inf
+        self._map_seen_identity = None
+        self.declare_parameter("robot_serial", "")
+        self.declare_parameter("board_id", "")
+        self.declare_parameter("front_camera_height_m", -1.0)
+        self.declare_parameter("battery_topic", "/niihan/battery/state")
+        self.mission_store = MissionStore(Path(os.environ.get("NIIHAN_API_STATE_DIR",
+            str(Path.home() / ".local/share/niihan-dashboard"))) / "missions")
         self.image_generation = 0
         self.path_history = []
         self.pointcloud_data = []
@@ -140,9 +156,11 @@ class ROSBridgeNode(Node):
         self.create_subscription(JointState, '/joint_states', self.joint_state_callback, qos_profile_sensor_data)
         self.create_subscription(String, '/robot_description', self.robot_description_callback, latched)
         self.create_subscription(Image, '/niihan/sensors/panoramic/front/image_raw', self.image_callback, qos_profile_sensor_data)
+        self.create_subscription(BatteryState, self.get_parameter("battery_topic").value,
+                                 self.battery_callback, qos_profile_sensor_data)
         self.nav_to_pose_client = ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self._nav2_lifecycle = {name:{'client':self.create_client(GetState,'/'+name+'/get_state'), 'active':False, 'received':0., 'requested':0., 'future':None}
-                                for name in ('controller_server','planner_server','bt_navigator','behavior_server','velocity_smoother')}
+                                for name in ('controller_server','planner_server','bt_navigator','behavior_server','velocity_smoother','collision_monitor')}
         # A paused /clock must not freeze the manual watchdog or localization stop.
         self._steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.05, self.safety_loop, clock=self._steady_clock)
@@ -336,7 +354,24 @@ class ROSBridgeNode(Node):
     @synchronized
     def slam_status_callback(self, msg):
         try:
-            self.telemetry['slam'] = json.loads(msg.data)
+            status = json.loads(msg.data)
+            if not isinstance(status, dict):
+                return
+            identity = status.get("map_id")
+            if identity and self._slam_identity and identity != self._slam_identity:
+                self._trigger_estop("Map identity changed; revalidate mission and operating area.")
+                self.map_data = None
+                self._map_info = None
+                self._map_geometry = None
+                # Do not carry route or operating boundary into a different coordinate system.
+                # E-stop remains asserted; operator must explicitly configure the new site.
+                self.mission_manager.cancel_mission()
+                self.mission_manager.clear_mission()
+                self.geofence_manager.clear_geofence()
+                self.geofence_manager.set_no_go_zones([])
+            self._slam_identity = identity
+            self._slam_received = time.monotonic()
+            self.telemetry['slam'] = status
         except (ValueError, TypeError):
             pass
 
@@ -366,8 +401,9 @@ class ROSBridgeNode(Node):
         q = msg.info.origin.orientation
         _, _, yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
         self.map_generation += 1
+        self._map_seen_identity = self._slam_identity
         self.map_data = {'type': 'map', 'frame_id': msg.header.frame_id,
-                         'revision': self.map_generation,
+                         'revision': self.map_generation, 'map_id': self._map_seen_identity,
                          'width': msg.info.width, 'height': msg.info.height,
                          'resolution': msg.info.resolution,
                          'origin': {'x': msg.info.origin.position.x, 'y': msg.info.origin.position.y, 'yaw': yaw},
@@ -396,13 +432,65 @@ class ROSBridgeNode(Node):
         info.multiplier = 1.0
         self.filter_info_pub.publish(info)
 
+    def _active_map_id(self):
+        if (time.monotonic() - self._slam_received <= 3.0 and self._map_info is not None
+                and self._map_seen_identity == self._slam_identity):
+            return self._slam_identity
+        return None
+
+    @synchronized
+    def battery_callback(self, msg):
+        self._battery = (float(msg.percentage), int(msg.power_supply_status),
+                         msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9)
+        self._battery_received = time.monotonic()
+
+    def _battery_status(self):
+        if self._battery is None:
+            return battery_payload(float("nan"), 0, False)
+        percentage, status, stamp = self._battery
+        age = self.get_clock().now().nanoseconds / 1e9 - stamp
+        return battery_payload(percentage, status, stamp > 0 and -.1 <= age <= 5.0
+                               and time.monotonic() - self._battery_received <= 5.0)
+
+    def _robot_info(self):
+        height = float(self.get_parameter("front_camera_height_m").value)
+        return {"robot_serial": self.get_parameter("robot_serial").value or None,
+                "board_id": self.get_parameter("board_id").value or None,
+                "cameras": [{"name": "front", "direction": "front",
+                             "mounting_height_m": height if math.isfinite(height) and height >= 0 else None,
+                             "connected": time.monotonic() - self._image_received < 2.0}]}
+
+    @synchronized
+    def get_camera_snapshot(self):
+        if not self.latest_image:
+            return self.image_generation, None
+        return self.image_generation, json.dumps({"type": "camera", "image": self.latest_image,
+                                                  **self.camera_metadata})
+
     def image_callback(self, msg):
         try:
             cv_image = cv2.rotate(self.cv_bridge.imgmsg_to_cv2(msg, 'bgr8'), cv2.ROTATE_180)
             result, encoded = cv2.imencode('.jpg', cv_image, [int(cv2.IMWRITE_JPEG_QUALITY), 50])
             if result:
+                stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+                metadata = {"camera_name": "front", "frame_id": msg.header.frame_id,
+                            "stamp": stamp, "pose_valid": False, "pose": None}
+                if stamp > 0:
+                    try:
+                        t = self.tf_buffer.lookup_transform(self.global_frame, self.base_frame,
+                            rclpy.time.Time.from_msg(msg.header.stamp)).transform
+                        p, q = t.translation, t.rotation
+                        roll, pitch, yaw = euler_from_quaternion(q.x, q.y, q.z, q.w)
+                        values = [p.x, p.y, p.z, roll, pitch, yaw]
+                        if all(math.isfinite(v) for v in values):
+                            metadata.update(pose_valid=True, pose=dict(zip(
+                                ("x", "y", "z", "roll", "pitch", "yaw"), values)))
+                    except TransformException:
+                        pass
                 with self._state_lock:
                     self.latest_image = base64.b64encode(encoded).decode('utf-8')
+                    self.camera_metadata = metadata
+                    self._image_received = time.monotonic()
                     self.image_generation += 1
         except Exception as exc:
             self.get_logger().error(f'Image conversion error: {exc}')
@@ -492,6 +580,46 @@ class ROSBridgeNode(Node):
         if action in ('joystick', 'nav_goal', 'start_mission', 'resume_mission') and self.get_parameter('require_health').value:
             if time.monotonic() - self._health_received > 2.0 or not self.telemetry.get('hardware_health', {}).get('ready', False):
                 return self._response(action, False, 'Motion inhibited: required sensor/drive health is unavailable.')
+        if action == "get_robot_info":
+            return {"type": "robot_info", **self._robot_info()}
+        if action == "get_map":
+            if not self._active_map_id():
+                return self._response(action, False, "Fresh map identity unavailable")
+            return copy.deepcopy(self.map_data)
+        if action in ("save_mission", "load_mission", "set_no_go_zones"):
+            if self._active_navigation is not None:
+                return self._response(action, False, "Cancel navigation before editing stored plans")
+            map_id = self._active_map_id()
+            if not map_id or data.get("map_id") != map_id:
+                return self._response(action, False, "Command map_id must match the fresh active map")
+            if action == "save_mission":
+                self.mission_store.save(data.get("name"), map_id,
+                    copy.deepcopy(self.mission_manager.waypoints), self.geofence_manager.get_status())
+            elif action == "load_mission":
+                record = self.mission_store.load(data.get("name"), map_id)
+                fence = GeofenceManager()
+                polygon = record["geofence"].get("polygon", [])
+                if polygon:
+                    valid, message = fence.set_geofence(polygon)
+                    if not valid:
+                        raise ValueError(message)
+                fence.set_no_go_zones(record["geofence"].get("no_go_zones", []))
+                mission = MissionManager(geofence_manager=fence)
+                for wp in record["waypoints"]:
+                    mission.add_waypoint(wp["x"], wp["y"], wp["z"], None)
+                valid, message = fence.is_valid_mission(mission.waypoints, margin=self.geofence_margin)
+                if not valid:
+                    raise ValueError(message)
+                self.geofence_manager = fence
+                self.safety_manager.geofence_manager = fence
+                self.mission_manager = mission
+                self._publish_keepout()
+            else:
+                self.geofence_manager.set_no_go_zones(data.get("polygons"))
+                self._publish_keepout()
+                if self.mission_manager.state == "READY":
+                    self.mission_manager._edited()
+            return self._response(action, True, "Applied; stored missions require write/start after reload")
         if action == 'estop':
             self._trigger_estop('E-stop activated by operator.')
         elif action == 'clear_estop':
@@ -817,6 +945,8 @@ class ROSBridgeNode(Node):
     def get_telemetry_json(self):
         return json.dumps({'type': 'telemetry', 'timestamp': self.get_clock().now().nanoseconds / 1e9,
                            'pose': self.telemetry['pose'], 'pose_valid': self.pose_valid,
+                           'battery': self._battery_status(), 'robot_info': self._robot_info(),
+                           'map_id': self._active_map_id(),
                            'velocity': self.telemetry['velocity'], 'mode': self.safety_manager.mode,
                            'estop': self.safety_manager.estop_active, 'mission': self.mission_manager.get_status(),
                            'geofence': self.geofence_manager.get_status(), 'localization': self.telemetry['localization'],
