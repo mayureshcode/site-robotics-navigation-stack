@@ -22,6 +22,7 @@ RUN source /opt/ros/jazzy/setup.bash && \
 COPY scripts/ scripts/
 COPY src/ src/
 COPY tests/ tests/
+COPY deploy/pi5/ deploy/pi5/
 COPY Dockerfile ./
 RUN bash scripts/verify_offline.sh
 RUN source /opt/ros/jazzy/setup.bash && vcs import . < dependencies.repos
