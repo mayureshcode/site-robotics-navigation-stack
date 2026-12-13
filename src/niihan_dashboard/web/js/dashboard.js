@@ -109,6 +109,10 @@ function sendCommand(command) {
     if (!ownsControl && !readOnlyActions.has(action) && !['acquire_control','estop'].includes(action)) {
         showCommandStatus('Acquire exclusive control first.'); return false;
     }
+    const mapActions = ['set_geofence','clear_geofence','confirm_map_policy','reset_simulation_guard','clear_estop','add_waypoint','update_waypoint','delete_waypoint','reorder_waypoint','clear_mission','write_mission','nav_goal','start_mission','resume_mission','joystick'];
+    if (mapActions.includes(action) && (!latestTelemetry?.map_id || mapData?.map_id !== latestTelemetry.map_id || performance.now()-lastTelemetryAt > 1000)) {
+        showCommandStatus('Wait for a fresh matching visual map.'); return false;
+    }
     const motion = ['joystick','nav_goal','start_mission','resume_mission','return_to_dock'].includes(action);
     if (motion && !motionReady()) { showCommandStatus('Motion inhibited: inspect health, map policy and guard.'); return false; }
     const request_id = crypto.randomUUID();
@@ -128,7 +132,7 @@ function updateGeofenceViews(polygon) {
 function motionReady() {
     const t = latestTelemetry, g = t?.motion_guard;
     return Boolean(authenticated && ownsControl && t && performance.now()-lastTelemetryAt < 1000 &&
-        t.slam?.simulation === true && t.pose_valid && t.nav2_ready && !t.estop && t.map_policy_ready &&
+        t.slam?.simulation === true && mapData?.map_id === t.map_id && t.pose_valid && t.nav2_ready && !t.estop && t.map_policy_ready &&
         t.hardware_health?.ready && g?.fresh && g.enabled && !g.latched && g.prerequisites);
 }
 let lastTelemetryAt = -Infinity;
@@ -145,6 +149,8 @@ function connectWebSocket(token) {
         isConnected = false;
         authenticated = ownsControl = false;
         latestTelemetry = null;
+        mapData = null;
+        interactionMode = 'NONE'; tempPolygon = [];
         pendingRenew = null;
         clearInterval(renewTimer);
         document.getElementById('secure-state').textContent = 'Disconnected — reconnect manually';
@@ -174,7 +180,7 @@ function connectWebSocket(token) {
         const data = JSON.parse(event.data);
 
         if (data.type === 'authentication') {
-            authenticated = data.success === true && data.role === 'operator';
+            authenticated = data.success === true && data.role === 'operator' && data.clock_type === 'simulation';
             isConnected = authenticated;
             elConn.textContent = authenticated ? 'AUTHENTICATED' : 'AUTH FAILED';
             elConn.className = authenticated ? 'status-badge ok' : 'status-badge error';
@@ -201,6 +207,13 @@ function connectWebSocket(token) {
             }
         }
         if (data.type === "telemetry") {
+            if (latestTelemetry && latestTelemetry.map_id !== data.map_id) {
+                interactionMode = 'NONE'; tempPolygon = [];
+                document.getElementById('btn-set-goal').textContent = 'SET SINGLE GOAL';
+                document.getElementById('btn-add-wp').textContent = 'ADD WAYPOINT';
+                document.getElementById('btn-geofence').style.display = 'inline-block';
+                document.getElementById('btn-finish-gf').style.display = 'none';
+            }
             latestTelemetry = data; lastTelemetryAt = performance.now();
             const g = data.motion_guard || {};
             document.getElementById('secure-state').textContent =
