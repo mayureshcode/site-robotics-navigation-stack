@@ -53,5 +53,22 @@
       </link>
     </model>
 
+    <!-- Simulation support only: the imported GLB is visual geometry.
+         Ground elevation is assumed to be z=0; verify against the model.
+         Container/obstacle collision geometry is a separate acceptance task. -->
+    <model name="simulation_ground">
+      <static>true</static>
+      <link name="ground_link">
+        <collision name="ground_collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>500 500</size>
+            </plane>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+
   </world>
 </sdf>

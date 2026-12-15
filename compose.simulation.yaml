@@ -12,6 +12,7 @@ x-simulation: &simulation
     - "127.0.0.1:8081:18081"
   environment:
     ROS_DOMAIN_ID: "190"
+    NIIHAN_HEADLESS: "${NIIHAN_HEADLESS:-true}"
     ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
   cap_drop: [ALL]
   security_opt:
