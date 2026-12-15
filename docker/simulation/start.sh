@@ -31,6 +31,7 @@ ln -s /data/credentials "$run/credentials"
 cp -r "$(ros2 pkg prefix --share niihan_slam)/config" "$run/glim"
 python3 "$sim/scripts/configure.py" "$run/glim" "$scene"
 printf '%s\n' "SITE container simulation: $scene; see GLIM configuration for simulated calibration" > "$run/site_identity.txt"
+sha256sum "$sim/vendor/manifest.json" >> "$run/site_identity.txt"
 mkdir -p "$HOME/robotics_delivery/site-robotics-hardened"
 printf '%s\n' "$run" > "$HOME/robotics_delivery/site-robotics-hardened/.active_run"
 pids=()
