@@ -15,7 +15,7 @@ HOME = Path.home()
 MAX_BYTES = 95 * 1024**2
 EXCLUDED = {".git", ".deps", ".binary", ".runtime", "build", "install", "log",
             "__pycache__", ".pytest_cache", "credentials", ".env", "security.json"}
-EXCLUDED_SUFFIX = {".token", ".mcap", ".db3", ".sqlite", ".sqlite3", ".bag", ".pyc", ".pem", ".key"}
+EXCLUDED_SUFFIX = {".token", ".mcap", ".db3", ".sqlite", ".sqlite3", ".bag", ".pyc", ".pem", ".key", ".blend", ".npz"}
 SOURCE_TOP = {"package.xml", "setup.py", "setup.cfg", "CMakeLists.txt", "README.md",
               "LICENSE", "LICENSE.txt", "NOTICE", "resource", "launch", "config",
               "rviz", "urdf", "models", "worlds", "scripts", "test", "tests",
@@ -53,7 +53,7 @@ def copy_package(src, dst, required):
                 raise SystemExit("Resolve directory symlink before importing: " + str(here / d))
         for f in files:
             p = here / f
-            if f.startswith(".") or f in EXCLUDED or p.suffix.lower() in EXCLUDED_SUFFIX:
+            if f.startswith(".") or f in EXCLUDED or ".sqlite" in f or p.suffix.lower() in EXCLUDED_SUFFIX:
                 continue
             copy_file(p, dst / rel / f)
 
@@ -83,7 +83,7 @@ def main():
         for name in ("generate_hospital_dataset.sh", "scenario_controller.py", "extract_video.py",
                      "mcap.yaml", "qos.yaml", "README.md"):
             copy_file(require(a.recorder / name), stage / "recorder" / name)
-        manifest = {str(f.relative_to(stage)): hashlib.sha256(f.read_bytes()).hexdigest()
+        manifest = {f.relative_to(stage).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                     for f in sorted(stage.rglob("*")) if f.is_file()}
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         stage.rename(DEST)
