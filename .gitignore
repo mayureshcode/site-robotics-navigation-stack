@@ -48,3 +48,6 @@ __pycache__/
 security.json
 *.sqlite*
 .env
+
+# Reviewed, versioned simulation GLBs only; raw Blender projects remain excluded.
+!simulation/vendor/**/*.glb
