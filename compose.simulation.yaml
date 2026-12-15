@@ -1,0 +1,45 @@
+# Simulation only. Start ONE environment at a time.
+name: site-navigate-sim
+x-simulation: &simulation
+  image: site-navigate:simulation-local
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.simulation
+  shm_size: 2gb
+  ports:
+    - "127.0.0.1:6080:6080"
+    - "127.0.0.1:8080:18080"
+    - "127.0.0.1:8081:18081"
+  environment:
+    ROS_DOMAIN_ID: "190"
+    ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 45s
+  restart: "no"
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "3"
+services:
+  seaport:
+    <<: *simulation
+    command: [seaport]
+    volumes:
+      - seaport-data:/data
+  warehouse:
+    <<: *simulation
+    command: [warehouse]
+    volumes:
+      - warehouse-data:/data
+  hospital:
+    <<: *simulation
+    command: [hospital]
+    volumes:
+      - hospital-data:/data
+volumes:
+  seaport-data:
+  warehouse-data:
+  hospital-data:
