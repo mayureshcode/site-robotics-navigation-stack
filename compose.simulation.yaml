@@ -29,17 +29,5 @@ services:
     command: [seaport]
     volumes:
       - seaport-data:/data
-  warehouse:
-    <<: *simulation
-    command: [warehouse]
-    volumes:
-      - warehouse-data:/data
-  hospital:
-    <<: *simulation
-    command: [hospital]
-    volumes:
-      - hospital-data:/data
 volumes:
   seaport-data:
-  warehouse-data:
-  hospital-data:

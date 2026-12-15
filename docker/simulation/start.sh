@@ -9,8 +9,6 @@ root=/opt/niihan
 sim=/opt/site-sim
 case "$scene" in
   seaport) pkg=niihan_description; overlay=seaport; world=site_robotics_seaport.sdf; prefix=niihan; x=-10.0; y=0.0; robot_args=();;
-  warehouse) pkg=warehouse_description; overlay=warehouse; world=warehouse_surveillance.sdf; prefix=warehouse; x=-12.0; y=0.0; robot_args=();;
-  hospital) pkg=warehouse_description; overlay=warehouse; world=hospital_site.sdf; prefix=warehouse; x=0.0; y=-0.8; robot_args=(robot_xacro:=hospital_compact_rover.urdf.xacro robot_name:=hospital_rover);;
   *) echo "Unknown scene: $scene" >&2; exit 2;;
 esac
 source /opt/ros/jazzy/setup.bash

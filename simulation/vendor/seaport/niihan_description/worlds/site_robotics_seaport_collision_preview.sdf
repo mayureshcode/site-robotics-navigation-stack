@@ -1,0 +1,376 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<sdf version="1.9">
+  <world name="site_robotics_seaport">
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+    <gravity>0 0 -9.81</gravity>
+    <scene>
+      <ambient>0.6 0.6 0.6 1</ambient>
+      <background>0.6 0.75 0.9 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <light name="sun" type="directional">
+      <pose>0 0 50 0 0 0</pose>
+      <diffuse>0.9 0.9 0.85 1</diffuse>
+      <direction>-0.4 0.2 -0.9</direction>
+      <cast_shadows>true</cast_shadows>
+    </light>
+    <model name="site_robotics_port">
+      <static>true</static>
+      <pose>0 0 -4.645072 1.57079632679 0 -1.57079632679</pose>
+      <link name="environment">
+        <!--Static collision boxes derived from the same glTF node bounds as the visual mesh.-->
+        <visual name="seaport_visual">
+          <geometry>
+            <mesh>
+              <uri>model://site_robotics_port/meshes/industry_seaport_optimized.glb</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="ground_collision">
+          <pose>23.437487 4.207594 29.268516 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>101.410732 0.874956 101.410738</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_025">
+          <pose>-8.057054 9.058234 28.448090 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_026">
+          <pose>16.863398 9.564030 21.856091 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_027">
+          <pose>30.055399 9.550296 21.848951 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_028">
+          <pose>46.664692 9.488614 21.720098 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_029">
+          <pose>-7.913473 6.500754 28.412018 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_030">
+          <pose>7.040913 6.095304 28.188822 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_031">
+          <pose>30.033487 6.883285 29.268515 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_032">
+          <pose>43.225487 6.883285 29.268515 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_033">
+          <pose>3.411356 6.686897 17.701607 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_034">
+          <pose>16.841486 6.883285 21.830515 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_035">
+          <pose>30.033487 6.883285 21.830515 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_036">
+          <pose>46.719730 6.883285 21.830515 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.538000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_037">
+          <pose>-9.907423 5.767750 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_038">
+          <pose>-9.907423 8.449406 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_039">
+          <pose>3.084576 8.441034 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_040">
+          <pose>3.084576 5.871425 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_041">
+          <pose>16.076576 5.835274 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_042">
+          <pose>16.076576 8.566562 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_043">
+          <pose>29.068577 5.856734 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_044">
+          <pose>29.068577 5.800631 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_045">
+          <pose>42.060577 5.970862 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_046">
+          <pose>42.060577 5.982630 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_047">
+          <pose>55.077862 5.899092 59.807423 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_048">
+          <pose>55.052578 5.675066 59.780327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_049">
+          <pose>-9.907423 5.918284 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_050">
+          <pose>-9.907423 8.602116 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_051">
+          <pose>3.084576 6.736272 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_052">
+          <pose>3.084576 6.615130 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_053">
+          <pose>16.076576 9.058301 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_054">
+          <pose>16.076576 6.174944 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_055">
+          <pose>29.068577 5.820265 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_056">
+          <pose>29.068577 5.801585 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_057">
+          <pose>42.060577 5.729769 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_058">
+          <pose>42.060577 5.661961 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_059">
+          <pose>55.052578 5.768376 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_060">
+          <pose>55.052578 5.660440 52.342331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_061">
+          <pose>-9.907423 8.746109 40.837536 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_062">
+          <pose>-9.907423 5.746536 40.717331 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_063">
+          <pose>3.084576 6.026772 44.904327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_064">
+          <pose>3.084576 6.092576 44.904327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <collision name="shipping_container_065">
+          <pose>16.076576 5.828073 44.904327 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>12.192000 2.591000 2.438000</size>
+            </box>
+          </geometry>
+        </collision>
+        <!--PREVIEW ONLY: Ships, cranes, vehicles and non-container infrastructure remain without collision geometry.-->
+      </link>
+    </model>
+  </world>
+</sdf>

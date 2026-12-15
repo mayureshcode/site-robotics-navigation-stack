@@ -48,6 +48,10 @@ def copy_package(src, dst, required):
         if not rel.parts:
             dirs[:] = [d for d in dirs if d in SOURCE_TOP]
             files = [f for f in files if f in SOURCE_TOP]
+        if rel.as_posix() == "models":
+            dirs[:] = [d for d in dirs
+                       if d != "niihan_environment"]
+
         for d in dirs:
             if (here / d).is_symlink():
                 raise SystemExit("Resolve directory symlink before importing: " + str(here / d))
@@ -60,9 +64,7 @@ def copy_package(src, dst, required):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seaport", type=Path, default=HOME / "surveillance_project/niihan_ws/src/niihan_description")
-    p.add_argument("--warehouse", type=Path, default=HOME / "robotics_portfolio/warehouse-surveillance-ugv/src/warehouse_description")
     p.add_argument("--adapters", type=Path, default=HOME / "robotics_delivery/simulation_validation")
-    p.add_argument("--recorder", type=Path, default=HOME / "Downloads/hospital_dataset_standalone")
     a = p.parse_args()
     if DEST.exists():
         raise SystemExit("simulation/vendor already exists; review and remove or move it before importing a fresh bundle")
@@ -72,17 +74,10 @@ def main():
         copy_package(a.seaport, stage / "seaport" / "niihan_description",
                      ["package.xml", "setup.py", "launch/niihan_gazebo.launch.py",
                       "worlds/site_robotics_seaport.sdf", "urdf/niihan.urdf.xacro"])
-        copy_package(a.warehouse, stage / "warehouse" / "warehouse_description",
-                     ["package.xml", "setup.py", "launch/warehouse_gazebo.launch.py",
-                      "worlds/warehouse_surveillance.sdf", "worlds/hospital_site.sdf",
-                      "urdf/warehouse.urdf.xacro", "urdf/hospital_compact_rover.urdf.xacro",
-                      "models/hospital_site/meshes/hospital_5room_final.glb"])
-        for src, name in [("seaport_sim_drive_adapter.py", "seaport.py"),
-                          ("hospital_sim_drive_adapter.py", "warehouse.py")]:
-            copy_file(require(a.adapters / src), stage / "adapters" / name)
-        for name in ("generate_hospital_dataset.sh", "scenario_controller.py", "extract_video.py",
-                     "mcap.yaml", "qos.yaml", "README.md"):
-            copy_file(require(a.recorder / name), stage / "recorder" / name)
+        copy_file(
+            require(a.adapters / "seaport_sim_drive_adapter.py"),
+            stage / "adapters" / "seaport.py"
+        )
         manifest = {f.relative_to(stage).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
                     for f in sorted(stage.rglob("*")) if f.is_file()}
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
