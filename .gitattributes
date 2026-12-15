@@ -1,5 +1,5 @@
 # Docker build context must preserve Linux script line endings on Windows.
-* text=auto
+* text=auto eol=lf
 *.sh text eol=lf
 *.py text eol=lf
 *.yaml text eol=lf
