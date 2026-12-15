@@ -1,0 +1,15 @@
+# Docker build context must preserve Linux script line endings on Windows.
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.xml text eol=lf
+*.sdf text eol=lf
+*.xacro text eol=lf
+Dockerfile* text eol=lf
+*.glb -text
+*.png -text
+*.jpg -text
+*.jpeg -text
