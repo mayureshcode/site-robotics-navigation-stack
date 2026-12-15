@@ -61,6 +61,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY simulation/vendor/ /opt/site-sim/vendor/
 COPY docker/simulation/ /opt/site-sim/scripts/
 COPY scripts/create_api_credentials.py /opt/niihan/scripts/
+RUN python3 /opt/site-sim/scripts/verify_bundle.py /opt/site-sim/vendor
 # Build simulator description packages in isolated prefixes. Never overlay the
 # old niihan_description on the navigation core process.
 RUN source /opt/ros/jazzy/setup.bash && \
