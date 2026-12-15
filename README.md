@@ -88,3 +88,7 @@ See [industrial integration contract and launch guide](docs/INDUSTRIAL_API_INTEG
 ## Physical deployment hardening (simulation-first)
 
 See [the hardening guide and release gates](docs/PHYSICAL_DEPLOYMENT_HARDENING.md). This branch introduces application-level fail-closed guards; no physical actuation is authorized. The supplied simulation console requires a simulation-clock API. Hardware commissioning and Docker acceptance remain separate gates.
+
+## Unified Docker simulation candidate
+
+See [simulation setup and validation](simulation/README.md). This adds an isolated simulation image and Compose file without changing the original hardware integration entry points. Import the actual simulation assets before building; runtime and cross-platform validation are pending.
