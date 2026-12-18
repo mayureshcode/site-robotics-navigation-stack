@@ -1,0 +1,10 @@
+# Optional Testyard CPU contention experiment. No controller or safety overrides.
+services:
+  testyard:
+    environment:
+      NIIHAN_HEADLESS: "true"
+      LP_NUM_THREADS: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "2"
+      OMP_WAIT_POLICY: "PASSIVE"
+      MKL_NUM_THREADS: "1"
