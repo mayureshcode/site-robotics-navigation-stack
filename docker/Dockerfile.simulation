@@ -74,8 +74,11 @@ RUN source /opt/ros/jazzy/setup.bash && \
     done && rm -rf /tmp/sim-log-* /tmp/sim-build-*
 RUN test -f /opt/niihan/install/lib/librviz_viewer.so || \
     test -n "$(find /opt/niihan/install -name librviz_viewer.so -print -quit)"
+# Apply reliability changes only to the installed simulation dashboard.
+RUN python3 /opt/site-sim/scripts/patch_dashboard.py /opt/niihan/install
 RUN mkdir -p /data /home/niihan && chown -R niihan:niihan /data /home/niihan
 ENV HOME=/home/niihan ROS_DOMAIN_ID=190 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+    FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
     DISPLAY=:99 QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 \
     NIIHAN_API_STATE_DIR=/data/api NIIHAN_API_SECURITY_CONFIG=/data/credentials/security.json
 USER 10001:10001
