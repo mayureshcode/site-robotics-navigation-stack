@@ -30,5 +30,23 @@ services:
     command: [seaport]
     volumes:
       - seaport-data:/data
+  testyard:
+    <<: *simulation
+    command: [testyard]
+    volumes:
+      - testyard-data:/data
+      - type: bind
+        source: ./docker/simulation/start.sh
+        target: /opt/site-sim/scripts/start.sh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./docker/simulation/worlds/site_robotics_testyard.sdf
+        target: /opt/site-sim/install/seaport/share/niihan_description/worlds/site_robotics_testyard.sdf
+        read_only: true
+        bind:
+          create_host_path: false
 volumes:
   seaport-data:
+  testyard-data:

@@ -1,0 +1,138 @@
+<?xml version="1.0"?>
+<!-- Original primitive-only regression scene. No external mesh or texture resources. -->
+<sdf version="1.9">
+  <world name="site_robotics_testyard">
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+    <gravity>0 0 -9.81</gravity>
+    <scene><ambient>0.65 0.65 0.65 1</ambient><background>0.75 0.82 0.88 1</background><shadows>false</shadows></scene>
+    <light name="sun" type="directional">
+      <pose>0 0 20 0 0 0</pose><diffuse>0.9 0.9 0.9 1</diffuse>
+      <direction>-0.4 0.2 -0.9</direction><cast_shadows>false</cast_shadows>
+    </light>
+    <!-- Ground top is z=0; all obstacles rest on that exact plane. -->
+    <model name="ground">
+      <static>true</static>
+      <pose>0 0 -0.1 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>20 16 0.2</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>20 16 0.2</size></box></geometry>
+          <material><ambient>0.45 0.48 0.48 1</ambient><diffuse>0.45 0.48 0.48 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_north">
+      <static>true</static>
+      <pose>0 7.75 1.25 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>20 0.3 2.5</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>20 0.3 2.5</size></box></geometry>
+          <material><ambient>0.55 0.60 0.65 1</ambient><diffuse>0.55 0.60 0.65 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_south">
+      <static>true</static>
+      <pose>0 -7.75 1.25 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>20 0.3 2.5</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>20 0.3 2.5</size></box></geometry>
+          <material><ambient>0.55 0.60 0.65 1</ambient><diffuse>0.55 0.60 0.65 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_east">
+      <static>true</static>
+      <pose>9.75 0 1.25 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>0.3 15.2 2.5</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.3 15.2 2.5</size></box></geometry>
+          <material><ambient>0.55 0.60 0.65 1</ambient><diffuse>0.55 0.60 0.65 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_west">
+      <static>true</static>
+      <pose>-9.75 0 1.25 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>0.3 15.2 2.5</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.3 15.2 2.5</size></box></geometry>
+          <material><ambient>0.55 0.60 0.65 1</ambient><diffuse>0.55 0.60 0.65 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="block_a">
+      <static>true</static>
+      <pose>3 2 0.85 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>1.7 2.1 1.7</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>1.7 2.1 1.7</size></box></geometry>
+          <material><ambient>0.35 0.52 0.70 1</ambient><diffuse>0.35 0.52 0.70 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="block_b">
+      <static>true</static>
+      <pose>-4 3 1 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>2.5 1.1 2</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>2.5 1.1 2</size></box></geometry>
+          <material><ambient>0.70 0.48 0.28 1</ambient><diffuse>0.70 0.48 0.28 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="block_c">
+      <static>true</static>
+      <pose>4.5 -3 0.75 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>2.7 0.9 1.5</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>2.7 0.9 1.5</size></box></geometry>
+          <material><ambient>0.35 0.52 0.70 1</ambient><diffuse>0.35 0.52 0.70 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="block_d">
+      <static>true</static>
+      <pose>-3 -4 1.1 0 0 0</pose>
+      <link name="body">
+        <collision name="collision">
+          <geometry><box><size>1.1 2.2 2.2</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>1.1 2.2 2.2</size></box></geometry>
+          <material><ambient>0.70 0.48 0.28 1</ambient><diffuse>0.70 0.48 0.28 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

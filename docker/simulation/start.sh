@@ -15,6 +15,7 @@ root=/opt/niihan
 sim=/opt/site-sim
 case "$scene" in
   seaport) pkg=niihan_description; overlay=seaport; world=site_robotics_seaport.sdf; prefix=niihan; x=-10.0; y=0.0; robot_args=();;
+  testyard) pkg=niihan_description; overlay=seaport; world=site_robotics_testyard.sdf; prefix=niihan; x=0.0; y=0.0; robot_args=();;
   *) echo "Unknown scene: $scene" >&2; exit 2;;
 esac
 source /opt/ros/jazzy/setup.bash
@@ -36,6 +37,10 @@ cp -r "$(ros2 pkg prefix --share niihan_slam)/config" "$run/glim"
 python3 "$sim/scripts/configure.py" "$run/glim" "$scene"
 printf '%s\n' "SITE container simulation: $scene; see GLIM configuration for simulated calibration" > "$run/site_identity.txt"
 sha256sum "$sim/vendor/manifest.json" >> "$run/site_identity.txt"
+# The lightweight world is a separate read-only Compose mount, so hash it too.
+if [[ "$scene" == "testyard" ]]; then
+  sha256sum "$sim/install/$overlay/share/$pkg/worlds/$world" >> "$run/site_identity.txt"
+fi
 # Map directories are identity-bound; changed bundle must never reuse old maps.
 identity_hash="$(sha256sum "$run/site_identity.txt" | cut -c1-16)"
 environment_id="$scene-sim-$identity_hash"

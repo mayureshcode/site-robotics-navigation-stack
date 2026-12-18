@@ -1,6 +1,8 @@
-# Seaport Docker simulation — engineering integration candidate
+# Seaport and testyard Docker simulation — engineering integration candidate
 
-Only the internship seaport simulator is included. The root Dockerfile, core
+The original internship seaport simulator is preserved. A second, primitive-only
+`testyard` scene uses the same robot, sensors, GLIM, navigation and dashboard
+with collision-backed walls and obstacles. The root Dockerfile, core
 navigation stack and Raspberry Pi hardware preview remain separate. No physical
 actuation or device passthrough is supported by this simulation image.
 
@@ -26,6 +28,38 @@ http://localhost:6080/vnc.html. Retrieve credentials privately:
     docker compose -f compose.simulation.yaml exec seaport cat /data/vnc.pass
 
 Ports are loopback-only. Never disclose tokens or expose these ports publicly.
+
+## Lightweight testyard (no rebuild required with existing simulation image)
+
+Stop the currently running service before switching: the two services share
+localhost ports but each has its own data volume and Gazebo partition.
+
+    docker compose -f compose.simulation.yaml down
+    docker compose -f compose.simulation.yaml config --services
+    docker compose -f compose.simulation.yaml up --no-build testyard
+
+If the image is absent, first follow the build instructions above. Compose
+mounts the updated startup script and testyard SDF read-only on the same
+simulation image. The original seaport overlay and adapter are reused without
+changing any core package. The testyard starts the rover at (0, 0) on a flat
+20 x 16 m ground, surrounded by asymmetric primitive obstacles. Visual and
+collision boxes have identical geometry; no external world assets are required.
+The scene hash is included in its separate map identity, and testyard-data is
+independent from seaport-data. Credentials are generated per volume.
+
+    docker compose -f compose.simulation.yaml exec testyard cat /data/credentials/operator.token
+    docker compose -f compose.simulation.yaml exec testyard bash /opt/site-sim/scripts/check.sh
+
+Only if health is ready, scan ranges contain valid measurements and map/pose
+and odometry are stable at rest, activate Nav2:
+
+    docker compose -f compose.simulation.yaml exec testyard bash /opt/site-sim/scripts/activate_nav2.sh
+
+This is an unvalidated regression scene, not a confirmed navigation or safety
+release. Verify runtime and mission acceptance on your host. Do not clear
+safety checks to compensate for a failed scan or localization. To return to
+seaport, run down then up --no-build seaport. The seaport asset bundle and
+its existing identity are unchanged.
 
 ## Readiness and acceptance
 
