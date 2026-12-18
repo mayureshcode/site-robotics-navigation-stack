@@ -360,6 +360,45 @@ def patch_viewer(source):
         this.controls.update();""")
 
 
+def patch_intent(source):
+    # Pending actions have no accepted Nav2 goal and cannot supply commands.
+    return replace_once(source,
+        'auto=(self.safety_manager.mode=="AUTO" and op is not None and not any(',
+        'auto=(self.safety_manager.mode=="AUTO" and op is not None and '
+        'op.get("handle") is not None and not any(')
+
+
+def patch_gateway(source):
+    # Observe only. Preserve every stop, timestamp invalidation and reset.
+    source = replace_once(source, '        if now-self.permission_time>0.3:self.state.permitted=False',
+        '''        received_before_checks = self.state.received
+        timeout_detail = None
+        if now-self.permission_time>0.3:self.state.permitted=False''')
+    source = replace_once(source, '                self.guard.trip("protected_command_timeout")',
+        '''                if not self.guard.latched:
+                    cause = "command_gap"
+                    if not self.lease_ok or now-self.lease_time>.5:
+                        cause = "lease_unavailable"
+                    elif max_linear==0 and max_angular==0:
+                        cause = "spatial_inhibit"
+                    elif not math.isfinite(received_before_checks):
+                        cause = "no_valid_command"
+                    timeout_detail = (
+                        f"protected_command_timeout cause={cause} "
+                        f"command_age_s={now-received_before_checks:.3f} "
+                        f"tick_gap_s={now-self.last_tick:.3f} "
+                        f"intent_age_s={now-self.intent_since:.3f} "
+                        f"lease_age_s={now-self.lease_time:.3f} "
+                        f"policy_age_s={now-self.policy_time:.3f} "
+                        f"map_age_s={now-self.map_time:.3f}")
+                self.guard.trip("protected_command_timeout")''')
+    return replace_once(source, '        msg.angular.z=angular\n        self.pub.publish(msg)',
+        '''        msg.angular.z=angular
+        self.pub.publish(msg)
+        if timeout_detail:
+            self.get_logger().warning(timeout_detail)''')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("install", type=Path)
@@ -369,7 +408,9 @@ def main():
     if len(servers) != 1:
         raise RuntimeError(f"Expected one installed dashboard server, found {servers}")
     web = root / "share/niihan_dashboard/web/js"
-    changes = [(servers[0], patch_server), (web / "dashboard.js", patch_browser),
+    changes = [(servers[0].with_name("ros_bridge.py"), patch_intent),
+               (servers[0].parents[1] / "niihan_bringup/common_nodes.py", patch_gateway),
+               (servers[0], patch_server), (web / "dashboard.js", patch_browser),
                (web / "viewer3d.js", patch_viewer)]
     # Validate every transformation before writing any file.
     patched = [(path, transform(path.read_text(encoding="utf-8"))) for path, transform in changes]
