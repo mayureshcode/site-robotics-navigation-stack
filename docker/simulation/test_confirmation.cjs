@@ -14,7 +14,7 @@ function element() {
 let time = 2000, sent = [], messages = [];
 const context = {
     confirmationPanel: null, authenticated: true, simulationOperator: true, ownsControl: true,
-    ws: {readyState: 1, close() {}}, WebSocket: {OPEN: 1},
+    ws: {readyState: 1, close() {}}, WebSocket: {OPEN: 1, CLOSING: 2}, stopLocalControl() {},
     latestTelemetry: {map_id: 'map1'}, mapData: {map_id: 'map1'}, lastTelemetryAt: 2000,
     geofenceSignature: 'boundary1', disconnectReason: '',
     performance: {now: () => time},

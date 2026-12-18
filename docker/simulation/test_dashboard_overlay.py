@@ -27,7 +27,7 @@ class OverlayTests(unittest.TestCase):
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
         old, new = functions(source), functions(result)
         for name in old:
-            if name not in {"ws_handler", "safe_send", "send_telemetry"}:
+            if name not in {"ws_handler", "safe_send", "send_telemetry", "run_websocket_server"}:
                 self.assertEqual(old[name], new[name], name)
         self.assertIn("if self.ros_node.map_generation != last_map_generation:", result)
         self.assertIn("self.stop_owner(connection)", result)

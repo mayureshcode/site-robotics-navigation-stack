@@ -54,3 +54,44 @@ A Docker runtime test on the target host is still required: verify continuous
 telemetry, control renewal, valid map policy, guard state and a short simulated
 goal. The overlay does not establish hardware readiness or guarantee that the
 host is fast enough for all watchdogs.
+
+## Diagnosing intermittent disconnects
+
+Open http://localhost:8080 in one fresh tab. For the first run, uncheck
+**Camera and 3D** before signing in. The dashboard starts on **2D NAV MAP**.
+Keep the simulation stationary with E-stop engaged. Acquire control and observe
+telemetry for several minutes. Release control and confirm the dashboard stays
+authenticated in read-only mode. A release still stops the robot. Use
+**Disconnect** to sign out, then repeat with previews enabled.
+
+The browser negotiates a separate authenticated preview socket which rejects
+commands. Preview loss falls back to the 2D map. Only the 3D display is sampled
+to at most 3,000 points. The primary socket carries commands, telemetry and
+changed grids encoded as signed bytes. Older clients retain the combined feed.
+No control session is automatically restored after a loss.
+
+If the primary connection drops, record the banner and run these commands from
+the checkout in PowerShell or a Mac terminal. Never share operator tokens.
+
+```sh
+docker compose -f compose.simulation.yaml ps -a
+docker compose -f compose.simulation.yaml logs --since 5m testyard
+docker compose -f compose.simulation.yaml exec -T testyard bash /opt/site-sim/scripts/check.sh
+```
+
+Look for "Simulation dashboard control ended" and "Simulation dashboard preview
+ended". A telemetry gap indicates missing updates in the browser. An
+acknowledgement timeout means the browser did not receive a renewal response
+in time. A protected_command_timeout from the motion gateway is a separate
+fault. Keep motion inhibited while investigating it.
+
+## Browser regression test
+
+On a development machine with Python, websockets, Playwright and Chromium,
+run the following from the checkout. The test uses temporary credentials,
+loopback sockets, a simulated ROS bridge and the real session database.
+It does not require a running simulator.
+
+```sh
+python3 docker/simulation/check_dashboard_streams.py
+```

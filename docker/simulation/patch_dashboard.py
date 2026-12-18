@@ -17,6 +17,25 @@ def replace_once(source, before, after):
 
 def patch_server(source):
     source = replace_once(source,
+        "import websockets",
+        "import websockets\nfrom niihan_dashboard.simulation_streams import CONTROL, PREVIEW, serve_stream")
+    source = replace_once(source,
+        '            await safe_send(json.dumps({"type": "authentication", "success": True, "role": role}))',
+        """            stream = auth.get("stream")
+            auth.clear()
+            await safe_send(json.dumps({"type": "authentication", "success": True, "role": role,
+                                        "stream": stream if stream in (CONTROL, PREVIEW) else None}))""")
+    source = replace_once(source,
+        "        # Run tasks and cancel the other if one finishes",
+        """        if self.security and stream in (CONTROL, PREVIEW):
+            return await serve_stream(self, websocket, stream, connection, receive_commands, envelope)
+
+        # Legacy clients retain the original, combined stream.""")
+    source = replace_once(source,
+        "max_queue=8, ping_interval=10, ping_timeout=10",
+        "max_queue=8, compression=None, ping_interval=10, ping_timeout=10")
+
+    source = replace_once(source,
         "await websocket.send(json.dumps(payload))",
         "await websocket.send(json.dumps(payload, separators=(',', ':')))\n"
         "                # Let pending command handlers run between messages.\n"
@@ -238,6 +257,96 @@ function sendCommand(command) {""")
         document.getElementById('btn-resume-mission').disabled = true;
     }""",
         """    requestConfirmation('Clear entire mission?', {action: 'clear_mission'});""")
+    return session_transport(source)
+
+
+def session_transport(source):
+    helper = Path(__file__).with_name("simulation_session.js").read_text(encoding="utf-8")
+    source = replace_once(source, "let ws = null;", helper + "\nlet ws = null;")
+    source = replace_once(source, "    document.body.prepend(panel);\n    document.getElementById('secure-connect').onclick = () => {",
+        """    document.body.prepend(panel);
+    const previewOption = document.createElement('label');
+    previewOption.innerHTML = '<input type="checkbox" id="sim-previews" checked> Camera and 3D';
+    panel.insertBefore(previewOption, document.getElementById('secure-state'));
+    const logOut = document.createElement('button');
+    logOut.textContent = 'Disconnect';
+    logOut.onclick = () => { if (ws) closeSession('Signed out'); };
+    panel.insertBefore(logOut, previewOption);
+    document.getElementById('secure-connect').onclick = () => {""")
+    source = replace_once(source,
+        "    const action = command.action;",
+        """    const action = command.action;
+    if (action === 'acquire_control' && (ownsControl || !latestTelemetry ||
+            performance.now() - lastTelemetryAt > 1000)) {
+        showCommandStatus(ownsControl ? 'Control already owned.' : 'Wait for live telemetry before acquiring control.');
+        return false;
+    }""")
+    source = replace_once(source, "    disconnectReason = reason;",
+        """    disconnectReason = reason;
+    stopLocalControl();""")
+    source = replace_once(source, "    ws.onopen = () => {",
+        """    const session = ws;
+    const previews = document.getElementById('sim-previews');
+    previews.disabled = true;
+    let preview = null;
+    const deadline = setTimeout(() => {
+        if (ws === session && !authenticated) closeSession('Authentication timed out');
+    }, 8000);
+    ws.onopen = () => {
+        if (ws !== session) { session.close(); return; }""")
+    source = replace_once(source,
+        """        ws.send(JSON.stringify({action:'authenticate',principal,token}));
+        token = '';""",
+        """        ws.send(JSON.stringify({action:'authenticate',principal,token,stream:'sim-control-v1'}));""")
+    source = replace_once(source, "    ws.onclose = (event) => {",
+        """    ws.onclose = (event) => {
+        token = '';
+        clearTimeout(deadline);
+        if (preview) preview.close();
+        if (ws !== session) return;
+        previews.disabled = false;
+        stopLocalControl();""")
+    source = replace_once(source,
+        "        const data = JSON.parse(event.data);",
+        """        if (ws !== session || session.readyState !== WebSocket.OPEN) return;
+        let data;
+        try { data = JSON.parse(event.data); }
+        catch { closeSession('Invalid dashboard message'); return; }""")
+    source = replace_once(source, "            if (!authenticated) ws.close();",
+        """            clearTimeout(deadline);
+            if (!authenticated || data.stream !== 'sim-control-v1') {
+                token = '';
+                closeSession('Authentication or simulation version mismatch');
+                return;
+            }
+            document.querySelector('[data-target="view-2d"]').click();
+            if (previews.checked) {
+                try { preview = openPreview(session.url, principal, token, session); }
+                catch { camStream.alt = 'Preview unavailable'; }
+            } else {
+                camStream.alt = 'Preview disabled';
+                document.getElementById('map-status-3d').textContent = '3D PREVIEW DISABLED';
+            }
+            token = '';""")
+    source = replace_once(source, "                ownsControl = false; clearInterval(renewTimer); closeSession('Control released');",
+        """                if (data.success) {
+                    stopLocalControl();
+                    document.getElementById('secure-state').textContent = 'READ ONLY | Control released';
+                } else closeSession('Control release not confirmed');""")
+    source = replace_once(source,
+        "            const valid = viewer2d && viewer2d.updateMap(data);",
+        """            let valid = false;
+            try { valid = viewer2d && viewer2d.updateMap(decodeGrid(data)); }
+            catch { mapData = null; closeSession('Invalid visual map'); return; }""")
+    source = replace_once(source, "    if (ws && ws.readyState === WebSocket.OPEN) ws.close();",
+        """    if (ws && ws.readyState < WebSocket.CLOSING) ws.close(4000, reason);""")
+    source = replace_once(source, "                    if (now-lastTelemetryAt > 1500) { closeSession('Telemetry watchdog expired'); return; }",
+        """                    if (now-lastTelemetryAt > 1500) {
+                        closeSession('Telemetry gap ' + Math.round(now-lastTelemetryAt) + ' ms'); return;
+                    }""")
+    source = replace_once(source, "                        if (now-lastRenewSentAt >= 1000) closeSession('Control renewal not acknowledged');",
+        """                        if (now-lastRenewSentAt >= 1000)
+                            closeSession('Control acknowledgement timeout after ' + Math.round(now-lastRenewSentAt) + ' ms');""")
     return source
 
 
@@ -264,7 +373,11 @@ def main():
                (web / "viewer3d.js", patch_viewer)]
     # Validate every transformation before writing any file.
     patched = [(path, transform(path.read_text(encoding="utf-8"))) for path, transform in changes]
-    compile(patched[0][1], str(servers[0]), "exec")
+    transport = Path(__file__).with_name("simulation_streams.py")
+    patched.append((servers[0].with_name(transport.name), transport.read_text(encoding="utf-8")))
+    for path, content in patched:
+        if path.suffix == ".py":
+            compile(content, str(path), "exec")
     for path, content in patched:
         path.write_text(content, encoding="utf-8")
         print(f"Simulation overlay: {path}")
