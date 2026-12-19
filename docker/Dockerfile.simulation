@@ -27,7 +27,9 @@ COPY Dockerfile ./
 RUN bash scripts/verify_offline.sh
 RUN source /opt/ros/jazzy/setup.bash && vcs import . < dependencies.repos
 RUN source /opt/ros/jazzy/setup.bash && source scripts/environment.sh && \
-    colcon build --merge-install --parallel-workers 1 \
+    [[ "$NIIHAN_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] && \
+    export MAKEFLAGS="-j${NIIHAN_BUILD_JOBS}" CMAKE_BUILD_PARALLEL_LEVEL="$NIIHAN_BUILD_JOBS" && \
+    colcon build --merge-install --parallel-workers 1 --event-handlers console_direct+ \
       --packages-select glim glim_ros niihan_description niihan_bringup niihan_dashboard niihan_slam \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_CUDA=OFF -DBUILD_WITH_VIEWER=OFF \
        -DBUILD_WITH_MARCH_NATIVE=OFF -DBUILD_TESTING=OFF
