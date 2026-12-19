@@ -217,6 +217,15 @@ async def exercise(directory):
                 assert "Telemetry gap" in await page.inner_text("#secure-state")
                 await asyncio.sleep(.3)
                 assert node.stops == 4 and server.security.owner is None
+                node.stall = False
+                await login()
+                server.stop_owner(server.security.owner)
+                await page.wait_for_function("authenticated && !ownsControl && !pendingRenew")
+                await asyncio.sleep(1)
+                assert await page.evaluate("authenticated && !ownsControl && ws.readyState === 1")
+                assert node.stops == 5 and server.security.owner is None
+                await page.click("#secure-acquire")
+                await page.wait_for_function("ownsControl")
                 assert not errors, errors
                 await browser.close()
     finally:
