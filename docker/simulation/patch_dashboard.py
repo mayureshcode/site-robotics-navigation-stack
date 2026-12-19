@@ -369,6 +369,33 @@ def patch_viewer(source):
 
 
 def patch_intent(source):
+    start = source.index('    def _update_pose_from_tf(self):')
+    end = source.index('    @synchronized', start)
+    pose = source[start:end]
+    pose = replace_once(pose, 'now = self.get_clock().now().nanoseconds / 1e9',
+        '''now_ns = self.get_clock().now().nanoseconds
+        now = now_ns / 1e9
+        self._sim_pose_failure = "invalid_pose"''')
+    pose = replace_once(pose, 'age = now - stamp',
+        '''stamp_ns = transform.header.stamp.sec * 1000000000 + transform.header.stamp.nanosec
+            age = (now_ns - stamp_ns) / 1e9''')
+    pose = replace_once(pose, "localization['health'] = 'STALE'",
+        """localization['health'] = 'STALE'
+                cause = ('clock_reset' if clock_reset else 'invalid_stamp' if now <= 0 or stamp <= 0
+                         else 'old_tf' if age > self.pose_max_age else 'future_tf'
+                         if age < -self.pose_future_tolerance else 'frozen_tf')
+                self._sim_pose_failure = f"{cause} age_ns={now_ns-stamp_ns}" """.rstrip())
+    pose = replace_once(pose, 'localization["health"]="POSE_DISCONTINUITY"',
+        '''localization["health"]="POSE_DISCONTINUITY"
+                    self._sim_pose_failure = "pose_discontinuity"''')
+    pose = replace_once(pose, 'except Exception:',
+        '''except Exception as exc:
+            self._sim_pose_failure = "pose_exception_" + type(exc).__name__''')
+    source = source[:start] + pose + source[end:]
+    stop = "self._trigger_estop('Localization unavailable or stale. Navigation stopped.')"
+    source = replace_once(source, stop, stop + """
+                if self.timing_diagnostics:
+                    self.get_logger().warning("simulation_pose_stop " + getattr(self, "_sim_pose_failure", "unknown"))""")
     # Pending actions have no accepted Nav2 goal and cannot supply commands.
     return replace_once(source,
         'auto=(self.safety_manager.mode=="AUTO" and op is not None and not any(',
