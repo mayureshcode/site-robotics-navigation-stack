@@ -3,13 +3,15 @@
 import sys
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2, Imu, Image, CameraInfo
 from nav_msgs.msg import Odometry
 
 class Relay(Node):
     def __init__(self, prefix):
-        super().__init__("container_sim_sensor_relay")
+        super().__init__("container_sim_sensor_relay", parameter_overrides=[
+            Parameter("use_sim_time", value=True)])
         p = "/" + prefix
         self.forward(PointCloud2, p + "/sensors/unitree_lidar/points",
                      "/niihan/raw/lidar/points", ("unitree_l2_link", "unitree_l2_sensor"), "unitree_l2_link")
