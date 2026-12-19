@@ -388,7 +388,8 @@ def patch_gateway(source):
                         f"protected_command_timeout cause={cause} "
                         f"command_age_s={now-received_before_checks:.3f} "
                         f"tick_gap_s={now-self.last_tick:.3f} "
-                        f"intent_age_s={now-self.intent_since:.3f} "
+                        f"intent_duration_s={now-self.intent_since:.3f} "
+                        f"intent_heartbeat_age_s={now-self.intent_time:.3f} "
                         f"lease_age_s={now-self.lease_time:.3f} "
                         f"policy_age_s={now-self.policy_time:.3f} "
                         f"map_age_s={now-self.map_time:.3f}")

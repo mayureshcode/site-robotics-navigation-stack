@@ -39,7 +39,7 @@ class TransitionTests(unittest.TestCase):
                        Twist=lambda: NS(linear=NS(), angular=NS()))
             exec((pkg / "deployment_guard.py").read_text(), ctx)
             exec(compile(ast.Module([tick], []), "tick", "exec"), ctx)
-            robot = Mock(hardened=True, intent=True, intent_since=9., permission_time=10.,
+            robot = Mock(hardened=True, intent=True, intent_since=9., intent_time=9.95, permission_time=10.,
                          require_lease=True, lease_time=10., lease_ok=lease, require_spatial=True,
                          last_tick=9.98, last_output=(.1, 0.), last_guard_report=10.,
                          linear_accel=.3, angular_accel=.6, guard=ctx["FaultLatch"]())
