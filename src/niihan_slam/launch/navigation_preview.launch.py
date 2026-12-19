@@ -18,6 +18,9 @@ from niihan_slam.map_store import current_map, environment_directory, checkpoint
 def stack(context):
     arg=lambda name: LaunchConfiguration(name).perform(context)
     sim=arg('use_sim_time').lower()=='true'
+    if arg('timing_diagnostics') not in ('true', 'false'):
+        raise ValueError('timing_diagnostics must be true or false')
+    diagnostics = arg('timing_diagnostics') == 'true'
     industrial=arg('industrial_mode').lower()=='true'
     hardened=industrial
     if industrial and (arg('dashboard').lower()!='true' or not os.environ.get('NIIHAN_API_SECURITY_CONFIG') or not os.environ.get('NIIHAN_API_STATE_DIR')):
@@ -86,12 +89,12 @@ def stack(context):
             node('niihan_description','command_arbiter','command_arbiter',[{'require_estop_state':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
             node('niihan_bringup','health_supervisor','health_supervisor',[{'hardened_mode':hardened,'require_cliff':hardened and not sim,'require_safety_input':hardened and not sim}]),
             # Hard-coded false until physical safety and closed-loop validation are approved.
-            node('niihan_bringup','motion_gateway','motion_gateway',[{'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial,'hardened_mode':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
+            node('niihan_bringup','motion_gateway','motion_gateway',[{'timing_diagnostics':diagnostics,'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial,'hardened_mode':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(str(desc/'launch'/'niihan_navigation.launch.py')),launch_arguments={'use_sim_time':str(sim).lower(),'autostart':arg('nav2_autostart'),'params_file':str(generated),'bt_xml':str(share/'config'/'navigate_to_pose_position_jazzy.xml')}.items())]
         if mode=='localization':
             nodes.append(node('niihan_slam','saved_localizer','saved_map_localizer',[{'map_file':str(map_file),'initial_x':float(arg('initial_x')),'initial_y':float(arg('initial_y')),'initial_yaw':float(arg('initial_yaw')),'cloud_topic':arg('cloud_topic')}]))
         if arg('dashboard').lower()=='true':
-            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened,'guard_status_topic':arg('guard_status_topic')}]))
+            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'timing_diagnostics':diagnostics,'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened,'guard_status_topic':arg('guard_status_topic')}]))
         print('NAVIGATION INTEGRATION PREVIEW: physical drive disabled; no motor command topic exposed.',flush=True)
         return nodes
     except Exception:
@@ -99,5 +102,5 @@ def stack(context):
 
 
 def generate_launch_description():
-    defaults={'nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false','guard_status_topic':'/motion_gateway/guard_status'}
+    defaults={'timing_diagnostics':'false','nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false','guard_status_topic':'/motion_gateway/guard_status'}
     return LaunchDescription([DeclareLaunchArgument('glim_config_dir'),DeclareLaunchArgument('site_identity_file')]+[DeclareLaunchArgument(k,default_value=v) for k,v in defaults.items()]+[OpaqueFunction(function=stack)])

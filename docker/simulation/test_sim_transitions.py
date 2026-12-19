@@ -35,7 +35,7 @@ class TransitionTests(unittest.TestCase):
         def run(code, age, lease, limits):
             cls, = [n for n in ast.parse(code).body if getattr(n, "name", "") == "MotionGateway"]
             tick, = [n for n in cls.body if getattr(n, "name", "") == "tick"]
-            ctx = dict(time=NS(monotonic=lambda: 10.), math=math,
+            ctx = dict(timed=lambda fn: fn, time=NS(monotonic=lambda: 10.), math=math,
                        Twist=lambda: NS(linear=NS(), angular=NS()))
             exec((pkg / "deployment_guard.py").read_text(), ctx)
             exec(compile(ast.Module([tick], []), "tick", "exec"), ctx)

@@ -12,15 +12,19 @@ class FaultLatch:
     reason: str = "startup"
     epoch: float = math.inf
 
-    def trip(self, reason):
+    first_fault: dict | None = None
+
+    def trip(self, reason, detail=None):
         if not self.latched:
             self.reason = str(reason)
+            self.first_fault = dict(detail) if detail else None
         self.latched = True
         self.epoch = math.inf
 
     def reset(self, now, prerequisites_ok, stationary, idle):
         if not all((math.isfinite(now), prerequisites_ok, stationary, idle)):
             return False
+        self.first_fault = None
         self.latched = False
         self.reason = ""
         self.epoch = now

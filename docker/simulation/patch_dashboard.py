@@ -371,11 +371,12 @@ def patch_intent(source):
 def patch_gateway(source):
     # Observe only. Preserve every stop, timestamp invalidation and reset.
     source = replace_once(source, '        if now-self.permission_time>0.3:self.state.permitted=False',
-        '''        received_before_checks = self.state.received
+        '''        was_latched = self.guard.latched
+        received_before_checks = self.state.received
         timeout_detail = None
         if now-self.permission_time>0.3:self.state.permitted=False''')
     source = replace_once(source, '                self.guard.trip("protected_command_timeout")',
-        '''                if not self.guard.latched:
+        '''                if not was_latched:
                     cause = "command_gap"
                     if not self.lease_ok or now-self.lease_time>.5:
                         cause = "lease_unavailable"

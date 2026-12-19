@@ -31,6 +31,7 @@ from niihan_dashboard.safety_manager import SafetyManager
 from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
 from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec, hold_decision
+from niihan_bringup.timing import timed
 from niihan_bringup.spatial_policy import validate_zones, validate_operating_area
 from niihan_bringup.deployment_guard import pose_continuous, grid_fingerprint
 
@@ -41,7 +42,7 @@ def synchronized(method):
     def locked(self, *args, **kwargs):
         with self._state_lock:
             return method(self, *args, **kwargs)
-    return locked
+    return timed(locked)
 
 
 def euler_from_quaternion(x, y, z, w):
@@ -53,6 +54,7 @@ def euler_from_quaternion(x, y, z, w):
 class ROSBridgeNode(Node):
     def __init__(self):
         super().__init__('dashboard_ros_bridge')
+        self.timing_diagnostics = self.declare_parameter('timing_diagnostics', False).value
         self._state_lock = threading.RLock()
         for name, value in (('global_frame', 'map'), ('robot_base_frame', 'base_footprint'),
                             ('pose_max_age', 1.0), ('pose_future_tolerance', 0.1),
@@ -213,12 +215,14 @@ class ROSBridgeNode(Node):
         self.create_timer(1.0, self.update_path_history, clock=self._steady_clock)
         self.check_nav2()
 
+    @timed
     def joint_state_callback(self, msg):
         positions = {name:position for name,position in zip(msg.name,msg.position) if math.isfinite(position)}
         with self._state_lock:
             self.joint_state_json = json.dumps({'type':'joint_states','positions':positions})
             self.joint_state_generation += 1
 
+    @timed
     def robot_description_callback(self, msg):
         from niihan_dashboard.robot_model import visual_model
         try:
@@ -263,6 +267,7 @@ class ROSBridgeNode(Node):
         state['received'] = time.monotonic()
         state['future'] = None
 
+    @timed
     def pointcloud_callback(self, msg):
         now = time.monotonic()
         if now - self.last_pc_time < 0.2:
@@ -669,6 +674,7 @@ class ROSBridgeNode(Node):
                                                   **self.camera_metadata,
                                                   "frame_fresh": time.monotonic() - self._image_received <= 1.0})
 
+    @timed
     def image_callback(self, msg):
         try:
             cv_image = cv2.rotate(self.cv_bridge.imgmsg_to_cv2(msg, 'bgr8'), cv2.ROTATE_180)

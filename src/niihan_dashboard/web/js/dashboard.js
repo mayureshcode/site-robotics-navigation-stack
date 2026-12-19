@@ -226,6 +226,15 @@ function connectWebSocket(token, principal) {
                 (ownsControl ? 'CONTROL OWNED' : 'READ ONLY') + ' | Policy: ' + (data.map_policy_ready?'approved':'pending') +
                 ' | Guard: ' + (!g.fresh?'stale':g.latched?'latched ('+g.reason+')':'reset') +
                 ' | ' + (motionReady()?'MOTION READY':'MOTION INHIBITED');
+            if (g.fresh && (g.first_fault || g.failed)) {
+                const f = g.first_fault || g.failed;
+                const stamp = f.unix_ns ? new Date(f.unix_ns / 1e6).toISOString() : '';
+                const limits = f.limit_s == null ? '' : ' age ' + (f.age_s?.toFixed(3) ?? 'unknown') + 's / limit ' + f.limit_s + 's';
+                document.getElementById('secure-state').textContent +=
+                    (g.first_fault ? ' | First fault ' : ' | Blocked ') + stamp + ' ' + f.prerequisite + limits +
+                    (g.failed ? ' | Now: ' + g.failed.prerequisite : '') +
+                    (g.latched ? ' | Resolve fault, verify stopped and idle, then request guard reset.' : '');
+            }
             updateTelemetry(data);
         } else if (data.type === "map") {
             mapData = data;
