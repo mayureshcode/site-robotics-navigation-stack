@@ -228,12 +228,20 @@ function sendCommand(command) {""")
                     }
                     // Renew earlier, without extending the acknowledgement deadline
                     // or ever resending a pending command.
-                    if (now-lastRenewSentAt >= 750 && !sendCommand({action:'renew_control'}))
+                    if (now-lastRenewSentAt >= 500 && !sendCommand({action:'renew_control'}))
                         closeSession('Control renewal could not be sent');
                 }, 250);""")
     source = replace_once(source,
         "                if (!data.success) ws.close();",
-        "                if (!data.success) closeSession('Control renewal rejected');")
+        """                if (!data.success) {
+                    if (data.message !== 'No active lease') {
+                        closeSession('Control renewal rejected');
+                        return;
+                    }
+                    stopLocalControl();
+                    document.getElementById('secure-state').textContent = 'READ ONLY | Control lease lost';
+                    showCommandStatus('Control lease lost. Review the guard before acquiring control again.');
+                }""")
     source = replace_once(source,
         "                ownsControl = false; clearInterval(renewTimer); ws.close();",
         "                ownsControl = false; clearInterval(renewTimer); closeSession('Control released');")
@@ -369,7 +377,14 @@ def patch_intent(source):
 
 
 def patch_gateway(source):
-    # Observe only. Preserve every stop, timestamp invalidation and reset.
+    # Subtract integer nanoseconds before converting the interval. At the
+    # inclusive -100 ms boundary, subtracting float seconds can round below it.
+    old = """            stamp=tf.header.stamp.sec+tf.header.stamp.nanosec/1e9
+            age=self.get_clock().now().nanoseconds/1e9-stamp"""
+    if source.count(old) != 2:
+        raise RuntimeError("Expected both spatial and guard TF checks")
+    source = source.replace(old, """            stamp=tf.header.stamp.sec*1000000000+tf.header.stamp.nanosec
+            age=(self.get_clock().now().nanoseconds-stamp)/1e9""")
     source = replace_once(source, '        if now-self.permission_time>self.limits["health"]:self.state.permitted=False',
         '''        was_latched = self.guard.latched
         received_before_checks = self.state.received
