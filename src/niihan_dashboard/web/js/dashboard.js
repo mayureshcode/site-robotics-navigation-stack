@@ -292,7 +292,7 @@ function updateTelemetry(data) {
 
     // Status
     const poseValid = data.pose_valid !== false && (!data.localization.health || data.localization.health === 'OK');
-    elLoc.textContent = `LOC: ${data.localization.source} ${data.localization.health || ''}`;
+    elLoc.textContent = `LOC: ${data.localization.source} ${data.localization.timing || data.localization.health || ''}`;
     elLoc.className = `status-badge ${poseValid ? 'ok' : 'error'}`;
 
     mode = data.mode;

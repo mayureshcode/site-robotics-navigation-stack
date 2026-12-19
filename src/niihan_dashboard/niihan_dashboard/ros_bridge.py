@@ -332,6 +332,8 @@ class ROSBridgeNode(Node):
         self.pose_valid = False
         localization = self.telemetry['localization']
         localization.update(health='UNAVAILABLE', confidence=None, age=None)
+        if self.timing_diagnostics:
+            localization['timing'] = 'UNAVAILABLE'
         clock_reset = self._last_ros_time is not None and now < self._last_ros_time - self.pose_future_tolerance
         self._last_ros_time = now
         try:
@@ -339,6 +341,8 @@ class ROSBridgeNode(Node):
             stamp = transform.header.stamp.sec + transform.header.stamp.nanosec / 1e9
             age = now - stamp
             localization['age'] = age
+            if self.timing_diagnostics:
+                localization['timing'] = 'INVALID'
             if stamp != self._last_tf_stamp:
                 self._last_tf_stamp = stamp
                 self._last_tf_advance = steady_now
@@ -365,6 +369,9 @@ class ROSBridgeNode(Node):
                     return False
             self.telemetry['pose'].update(x=translation.x, y=translation.y, z=translation.z, yaw=yaw,roll=roll,pitch=pitch)
             localization.update(health='OK', confidence=None)
+            if self.timing_diagnostics:
+                # Display-only early warning. The original validity tests above own the stop.
+                localization['timing'] = 'DELAYED' if age > self.pose_max_age / 2 else 'OK'
             self.pose_valid = True
             return True
         except Exception:
