@@ -464,6 +464,12 @@ class MotionGateway(Node):
             angular=cap_increase(self.last_output[1],angular,self.angular_accel,dt)
             self.last_output=(linear,angular)
             self.last_tick=now
+        # Publish the protected output (including a stop) before serializing status.
+        msg=Twist()
+        msg.linear.x=linear
+        msg.angular.z=angular
+        self.pub.publish(msg)
+        if self.hardened:
             if now-self.last_guard_report>=.1:
                 extra = {}
                 if self.timing_diagnostics:
@@ -472,10 +478,6 @@ class MotionGateway(Node):
                     "reason":self.guard.reason,"intent":self.intent,"enabled":self.state.enabled,
                     "prerequisites":prerequisites,"command":[linear,angular]})))
                 self.last_guard_report=now
-        msg=Twist()
-        msg.linear.x=linear
-        msg.angular.z=angular
-        self.pub.publish(msg)
         if self.timing_diagnostics is True and self.pending_fault:
             self.get_logger().warning("first_fault " + json.dumps(self.pending_fault))
             self.pending_fault = None
