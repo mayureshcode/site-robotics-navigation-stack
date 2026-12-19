@@ -1,5 +1,6 @@
 """Contract adaptation, motion interlock, and independent GNSS monitoring."""
 import json
+from collections import deque
 import math
 import time
 import numpy as np
@@ -50,6 +51,14 @@ class SensorAdapter(Node):
         self.low = parameter(self, 'min_height', 0.10)
         self.high = parameter(self, 'max_height', 1.8)
         self.level_height = parameter(self, 'gravity_aligned_height', False)
+        self.sync_scan = parameter(self, 'sync_scan_tf', False)
+        if self.sync_scan:
+            if not self.level_height or not self.get_parameter('use_sim_time').value:
+                raise ValueError('Scan TF experiment requires simulation and gravity leveling')
+            self.pending = deque(maxlen=4)
+            self.last_scan_ns = 0
+            self.retry_clock = Clock(clock_type=ClockType.STEADY_TIME)
+            self.create_timer(.01, self.retry_cloud, clock=self.retry_clock)
         self.scan_frame = parameter(self, 'scan_frame', 'base_footprint')
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
@@ -62,6 +71,32 @@ class SensorAdapter(Node):
             self.create_subscription(Image, parameter(self, 'camera_topic', '/niihan/raw/camera/image_raw'), self.camera_pub.publish, qos_profile_sensor_data)
 
     def cloud(self, msg):
+        if self.sync_scan:
+            stamp = rclpy.time.Time.from_msg(msg.header.stamp)
+            if stamp.nanoseconds > self.last_scan_ns:
+                self.pending.append((time.monotonic(), stamp, msg))
+                self.retry_cloud()
+            return
+        self.project_cloud(msg)
+
+    def retry_cloud(self):
+        # Never block the TF listener. Use the newest transformable measurement.
+        now = time.monotonic()
+        while self.pending and now-self.pending[0][0] >= .2:
+            self.pending.popleft()
+            self.get_logger().warning("Expired cloud waiting for measurement TF", throttle_duration_sec=5.)
+        for index in range(len(self.pending)-1, -1, -1):
+            _, stamp, msg = self.pending[index]
+            if stamp.nanoseconds <= self.last_scan_ns:
+                continue
+            if self.tf.can_transform("odom", "base_footprint", stamp):
+                for _ in range(index+1):
+                    self.pending.popleft()
+                self.last_scan_ns = stamp.nanoseconds
+                self.project_cloud(msg, stamp)
+                break
+
+    def project_cloud(self, msg, level_stamp=None):
         try:
             tf = self.tf.lookup_transform('base_footprint', msg.header.frame_id, rclpy.time.Time.from_msg(msg.header.stamp))
             p = xyz_array(msg)
@@ -76,7 +111,7 @@ class SensorAdapter(Node):
             t = tf.transform.translation
             transformed = p @ rotation.T + np.array([t.x,t.y,t.z])
             if self.level_height:
-                level=self.tf.lookup_transform("odom", "base_footprint", rclpy.time.Time()).transform.rotation
+                level=self.tf.lookup_transform("odom", "base_footprint", level_stamp if level_stamp is not None else rclpy.time.Time()).transform.rotation
                 from .contracts import level_points
                 transformed=level_points(transformed, [level.x,level.y,level.z,level.w])
         except (TransformException, ValueError) as exc:
