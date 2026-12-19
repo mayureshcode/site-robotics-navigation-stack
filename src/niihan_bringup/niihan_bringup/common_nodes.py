@@ -14,6 +14,7 @@ from sensor_msgs.msg import PointCloud2, LaserScan, Imu, NavSatFix, Image
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
+from .timing_config import load_profile
 from .timing import timed, CommandIntervals, fault
 from .deployment_guard import FaultLatch, fresh, sample_valid, cap_increase, approach_margin
 from tf2_ros import Buffer, TransformListener, TransformException
@@ -236,6 +237,10 @@ class MotionGateway(Node):
         # the hardened gateway for physical motion from an unapproved profile.
         if self.state.enabled and not self.get_parameter('use_sim_time').value:
             raise ValueError('Enabled output is simulation-only pending physical commissioning')
+        profile = load_profile(parameter(self, 'timing_config_dir', ''),
+                               self.get_parameter('use_sim_time').value)
+        self.limits = profile['limits']
+        self.state.timeout = self.limits['command']
         self.guard=FaultLatch()
         self.timing_diagnostics = parameter(self, 'timing_diagnostics', False)
         self.intervals = CommandIntervals() if self.timing_diagnostics else None
@@ -319,7 +324,7 @@ class MotionGateway(Node):
         self.permission_time=time.monotonic()
         self.state.permitted=msg.data
         if self.hardened and not msg.data:
-            self.trip('health_permission_lost', fault('health_denied', 0., .3))
+            self.trip('health_permission_lost', fault('health_denied', 0., self.limits["health"]))
             self.state.received=-math.inf
 
     @timed
@@ -336,7 +341,7 @@ class MotionGateway(Node):
         if self.lease_ok != bool(msg.data):
             self.state.received=-math.inf
         self.lease_ok=bool(msg.data)
-        if self.hardened and not self.lease_ok: self.trip('control_permission_lost', fault('control_denied', 0., .5))
+        if self.hardened and not self.lease_ok: self.trip('control_permission_lost', fault('control_denied', 0., self.limits["lease"]))
 
     @timed
     def slam_identity(self,msg):
@@ -369,14 +374,14 @@ class MotionGateway(Node):
     def spatial_limits(self,now):
         if not self.require_spatial:
             return self.max_linear,self.max_angular
-        if (self.policy is None or now-self.policy_time>.5 or now-self.map_time>3.
+        if (self.policy is None or now-self.policy_time>self.limits["policy"] or now-self.map_time>self.limits["map"]
                 or self.map_id!=self.policy[0]):
             return 0.,0.
         try:
             tf=self.policy_tf.lookup_transform("map","base_footprint",rclpy.time.Time())
             stamp=tf.header.stamp.sec+tf.header.stamp.nanosec/1e9
             age=self.get_clock().now().nanoseconds/1e9-stamp
-            if stamp<=0 or not -.1<=age<=.5:
+            if stamp<=0 or not -.1<=age<=self.limits["tf"]:
                 return 0.,0.
             p=tf.transform.translation
             return limits_at(self.policy[1],p.x,p.y,self.zone_margin,self.max_linear,self.max_angular)
@@ -400,7 +405,7 @@ class MotionGateway(Node):
         if not all(math.isfinite(x) for x in values):
             self.wheel_time=-math.inf
             return
-        if not sample_valid(stamp,self.wheel_stamp,self.get_clock().now().nanoseconds/1e9,.5):
+        if not sample_valid(stamp,self.wheel_stamp,self.get_clock().now().nanoseconds/1e9,self.limits["wheel"]):
             return
         self.wheel_stamp=stamp
         self.wheel_time=now
@@ -416,22 +421,22 @@ class MotionGateway(Node):
 
         if not self.estop_seen or self.state.estop:
             return reject("e_stop" if self.estop_seen else "e_stop_unseen")
-        if not fresh(now, self.permission_time, .3):
-            return reject("health", self.permission_time, .3)
+        if not fresh(now, self.permission_time, self.limits["health"]):
+            return reject("health", self.permission_time, self.limits["health"])
         if not self.state.permitted:
-            return reject("health_denied", self.permission_time, .3)
-        if not self.lease_ok or not fresh(now, self.lease_time, .5):
-            return reject("control_lease", self.lease_time, .5)
-        if not fresh(now, self.intent_time, .5):
-            return reject("intent_heartbeat", self.intent_time, .5)
-        if not fresh(now, self.wheel_time, .5):
-            return reject("wheel_odom", self.wheel_time, .5)
-        if self.policy is None or not fresh(now, self.policy_time, .5):
-            return reject("spatial_policy", self.policy_time, .5)
-        if not fresh(now, self.map_time, 3.):
-            return reject("map_identity", self.map_time, 3.)
+            return reject("health_denied", self.permission_time, self.limits["health"])
+        if not self.lease_ok or not fresh(now, self.lease_time, self.limits["lease"]):
+            return reject("control_lease", self.lease_time, self.limits["lease"])
+        if not fresh(now, self.intent_time, self.limits["intent"]):
+            return reject("intent_heartbeat", self.intent_time, self.limits["intent"])
+        if not fresh(now, self.wheel_time, self.limits["wheel"]):
+            return reject("wheel_odom", self.wheel_time, self.limits["wheel"])
+        if self.policy is None or not fresh(now, self.policy_time, self.limits["policy"]):
+            return reject("spatial_policy", self.policy_time, self.limits["policy"])
+        if not fresh(now, self.map_time, self.limits["map"]):
+            return reject("map_identity", self.map_time, self.limits["map"])
         if self.map_id != self.policy[0]:
-            return reject("map_mismatch", self.map_time, 3.)
+            return reject("map_mismatch", self.map_time, self.limits["map"])
         pose = self.policy_pose(now)
         if pose is None:
             return False
@@ -443,7 +448,7 @@ class MotionGateway(Node):
     def reset_fault(self,request,response):
         now=time.monotonic()
         ok=self.guard.reset(now,self.prerequisites(now),
-                            self.wheel_stationary and fresh(now,self.wheel_time,.5),
+                            self.wheel_stationary and fresh(now,self.wheel_time,self.limits["wheel"]),
                             not self.intent)
         if ok:
             self.state.received=-math.inf
@@ -459,21 +464,21 @@ class MotionGateway(Node):
             stamp=tf.header.stamp.sec+tf.header.stamp.nanosec/1e9
             age=self.get_clock().now().nanoseconds/1e9-stamp
             p=tf.transform.translation
-            if stamp>0 and -.1<=age<=.5 and all(math.isfinite(v) for v in (p.x,p.y)):
+            if stamp>0 and -.1<=age<=self.limits["tf"] and all(math.isfinite(v) for v in (p.x,p.y)):
                 return p.x,p.y
             if self.timing_diagnostics:
-                self.blocker = fault("tf_invalid", age, -.1 if age < -.1 else .5, "ros")
+                self.blocker = fault("tf_invalid", age, -.1 if age < -.1 else self.limits["tf"], "ros")
         except (TransformException,ValueError):
             if self.timing_diagnostics:
-                self.blocker = fault("tf_missing", None, .5, "ros")
+                self.blocker = fault("tf_missing", None, self.limits["tf"], "ros")
         return None
 
     @timed
     def tick(self):
         now=time.monotonic()
         original_received = self.state.received
-        if now-self.permission_time>0.3:self.state.permitted=False
-        if self.require_lease and (not self.lease_ok or now-self.lease_time>.5):
+        if now-self.permission_time>self.limits["health"]:self.state.permitted=False
+        if self.require_lease and (not self.lease_ok or now-self.lease_time>self.limits["lease"]):
             self.state.received=-math.inf
         linear,angular=self.state.output(now)
         max_linear,max_angular=self.spatial_limits(now)

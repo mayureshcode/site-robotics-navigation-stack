@@ -1,0 +1,6 @@
+# Simulation only. Preserve the calibrated files unless explicitly enabled.
+override_glim: false
+downsample_resolution: 0.20
+preprocess_threads: 2
+odometry_threads: 2
+pose_max_age: 1.0

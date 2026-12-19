@@ -1,0 +1,6 @@
+profile: hardware_pi5
+use_sim_time: false
+sync_scan_tf: false
+drive_enabled: false
+# Always uses factory limits. Simulation settings cannot override these.
+limits: {command: 0.25, health: 0.30, lease: 0.50, intent: 0.50, wheel: 0.50, policy: 0.50, map: 3.0, tf: 0.50}

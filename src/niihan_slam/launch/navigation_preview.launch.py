@@ -12,6 +12,7 @@ from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from niihan_bringup.timing_config import load_profile, simulation_overlay
 from niihan_slam.map_store import current_map, environment_directory, checkpoint_identity
 
 
@@ -30,6 +31,9 @@ def stack(context):
         raise ValueError('Use an absolute scan topic')
     if arg('use_sim_time').lower() not in ('true','false'): raise ValueError('use_sim_time must be true or false')
     if os.environ.get('ROS_DISTRO')!='jazzy': raise RuntimeError('This integration preview requires ROS 2 Jazzy')
+    timing_dir = str(Path(arg("timing_config_dir")).expanduser().resolve()) if arg("timing_config_dir") else str(
+        Path(get_package_share_directory("niihan_bringup")) / "config")
+    profile = load_profile(timing_dir, sim)
     share=Path(get_package_share_directory('niihan_slam'))
     desc=Path(get_package_share_directory('niihan_description'))
     env=arg('environment_id')
@@ -70,6 +74,8 @@ def stack(context):
                     elif isinstance(v,str) and v=='/scan': d[k]=scan_topic
                     else: clock_rewrite(v)
         clock_rewrite(params)
+        if sim:
+            simulation_overlay(profile, params, cfg)
         cm=params['collision_monitor']['ros__parameters']
         cm.update(cmd_vel_in_topic='/niihan/cmd_vel/selected',cmd_vel_out_topic='/niihan/cmd_vel/safe',enable_stamped_cmd_vel=False)
         params['planner_server']['ros__parameters']['GridBased']['allow_unknown']=False
@@ -85,16 +91,16 @@ def stack(context):
             node('glim_ros','glim_rosnode','glim_ros',[{'config_path':str(cfg),'dump_on_unload':False}],remappings=[('/tf','/niihan/lio/tf')]),
             node('niihan_slam','tf_filter','lio_tf_filter',[{'mapping':mode=='mapping'}]),
             node('niihan_slam','map_bridge','slam_map_bridge',[{'mapping':mode=='mapping','output_directory':str(directory),'map_file':str(map_file or ''),'environment_id':env,'require_map_context':industrial,'autosave_period':0.0 if industrial else 60.0}]),
-            node('niihan_bringup','sensor_adapter','sensor_adapter',[{'cloud_topic':arg('cloud_topic'),'gravity_aligned_height':True,'scan_frame':'base_nav','relay_camera':False}]),
+            node('niihan_bringup','sensor_adapter','sensor_adapter',[{'cloud_topic':arg('cloud_topic'),'gravity_aligned_height':True,'sync_scan_tf':profile['sync_scan_tf'],'scan_frame':'base_nav','relay_camera':False}]),
             node('niihan_description','command_arbiter','command_arbiter',[{'require_estop_state':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
             node('niihan_bringup','health_supervisor','health_supervisor',[{'hardened_mode':hardened,'require_cliff':hardened and not sim,'require_safety_input':hardened and not sim}]),
             # Hard-coded false until physical safety and closed-loop validation are approved.
-            node('niihan_bringup','motion_gateway','motion_gateway',[{'timing_diagnostics':diagnostics,'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial,'hardened_mode':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
+            node('niihan_bringup','motion_gateway','motion_gateway',[{'timing_config_dir':timing_dir,'timing_diagnostics':diagnostics,'drive_enabled':False,'require_control_lease':industrial,'require_spatial_policy':industrial,'hardened_mode':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(str(desc/'launch'/'niihan_navigation.launch.py')),launch_arguments={'use_sim_time':str(sim).lower(),'autostart':arg('nav2_autostart'),'params_file':str(generated),'bt_xml':str(share/'config'/'navigate_to_pose_position_jazzy.xml')}.items())]
         if mode=='localization':
             nodes.append(node('niihan_slam','saved_localizer','saved_map_localizer',[{'map_file':str(map_file),'initial_x':float(arg('initial_x')),'initial_y':float(arg('initial_y')),'initial_yaw':float(arg('initial_yaw')),'cloud_topic':arg('cloud_topic')}]))
         if arg('dashboard').lower()=='true':
-            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'timing_diagnostics':diagnostics,'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened,'guard_status_topic':arg('guard_status_topic')}]))
+            nodes.append(node('niihan_dashboard','dashboard_node','niihan_dashboard_node',[{'pose_max_age':profile['localization']['pose_max_age'] if sim else 1.0,'timing_diagnostics':diagnostics,'require_health':True,'slam_cloud_topic':'/niihan/slam/map_cloud','arrival_dwell_seconds':1.0,'obstacle_hold_enabled':False,'hardened_mode':hardened,'guard_status_topic':arg('guard_status_topic')}]))
         print('NAVIGATION INTEGRATION PREVIEW: physical drive disabled; no motor command topic exposed.',flush=True)
         return nodes
     except Exception:
@@ -102,5 +108,5 @@ def stack(context):
 
 
 def generate_launch_description():
-    defaults={'timing_diagnostics':'false','nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false','guard_status_topic':'/motion_gateway/guard_status'}
+    defaults={'timing_config_dir':'','timing_diagnostics':'false','nav2_autostart':'false','navigation_scan_topic':'/scan','use_sim_time':'false','mode':'mapping','environment_id':'commissioning','map_directory':os.path.expanduser('~/.local/share/niihan-delivery/maps'),'map_file':'','cloud_topic':'/niihan/raw/lidar/points','nav2_config':'','initial_x':'0.0','initial_y':'0.0','initial_yaw':'0.0','dashboard':'false','industrial_mode':'false','guard_status_topic':'/motion_gateway/guard_status'}
     return LaunchDescription([DeclareLaunchArgument('glim_config_dir'),DeclareLaunchArgument('site_identity_file')]+[DeclareLaunchArgument(k,default_value=v) for k,v in defaults.items()]+[OpaqueFunction(function=stack)])

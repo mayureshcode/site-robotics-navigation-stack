@@ -1,0 +1,3 @@
+profile: simulation
+use_sim_time: true
+sync_scan_tf: false

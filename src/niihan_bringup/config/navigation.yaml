@@ -1,0 +1,5 @@
+# Simulation overlay. Keep controller and smoother synchronized.
+controller_hz: 20.0
+smoother_hz: 20.0
+expected_planner_hz: 2.0
+collision_transform_tolerance: 0.20

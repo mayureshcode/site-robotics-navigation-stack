@@ -100,13 +100,15 @@ wait_for_topic "/$prefix/sensors/unitree_lidar/points" sensor_msgs/msg/PointClou
 start python3 "$sim/scripts/sensor_relay.py" "$prefix"
 diag="${NIIHAN_TIMING_DIAGNOSTICS:-false}"
 case "$diag" in true|false) ;; *) echo "Invalid NIIHAN_TIMING_DIAGNOSTICS" >&2; exit 2;; esac
-start bash "$root/scripts/run_industrial_preview.sh" "timing_diagnostics:=$diag" use_sim_time:=true mode:=mapping \
+timing_dir="${NIIHAN_TIMING_CONFIG_DIR:-$(ros2 pkg prefix --share niihan_bringup)/config}"
+test -r "$timing_dir/simulation.yaml" || { echo "Missing timing profile. Rebuild simulation image or check mount." >&2; exit 2; }
+start bash "$root/scripts/run_industrial_preview.sh" "timing_diagnostics:=$diag" "timing_config_dir:=$timing_dir" use_sim_time:=true mode:=mapping \
   "environment_id:=$environment_id" cloud_topic:=/niihan/raw/lidar/points \
   navigation_scan_topic:=/niihan/navigation/scan "glim_config_dir:=$run/glim" \
   "site_identity_file:=$run/site_identity.txt" map_directory:=/data/maps \
   guard_status_topic:=/simulation_motion_gateway/guard_status
 start ros2 run niihan_bringup motion_gateway --ros-args \
-  -r __node:=simulation_motion_gateway -p use_sim_time:=true -p drive_enabled:=true -p "timing_diagnostics:=$diag" \
+  -r __node:=simulation_motion_gateway -p use_sim_time:=true -p drive_enabled:=true -p "timing_diagnostics:=$diag" -p "timing_config_dir:=$timing_dir" \
   -p hardened_mode:=true -p require_control_lease:=true -p require_spatial_policy:=true \
   -r /niihan/cmd_vel:=/niihan/cmd_vel/safe -r /niihan/drive/cmd_vel:=/niihan/simulation/drive/cmd_vel
 start python3 "$sim/vendor/adapters/$overlay.py"
