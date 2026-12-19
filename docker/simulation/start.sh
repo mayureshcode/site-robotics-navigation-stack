@@ -21,6 +21,19 @@ esac
 source /opt/ros/jazzy/setup.bash
 source "$root/scripts/environment.sh"
 source "$root/install/local_setup.bash"
+diag="${NIIHAN_TIMING_DIAGNOSTICS:-false}"
+case "$diag" in true|false) ;; *) echo "Invalid NIIHAN_TIMING_DIAGNOSTICS" >&2; exit 2;; esac
+timing_dir="${NIIHAN_TIMING_CONFIG_DIR:-$(ros2 pkg prefix --share niihan_bringup)/config}"
+preview_timing=()
+gateway_timing=()
+if [[ -r "$timing_dir/simulation.yaml" ]]; then
+  python3 -c 'import sys; from niihan_bringup.timing_config import load_profile; load_profile(sys.argv[1], True)' "$timing_dir"
+  preview_timing=("timing_diagnostics:=$diag" "timing_config_dir:=$timing_dir")
+  gateway_timing=(-p "timing_diagnostics:=$diag" -p "timing_config_dir:=$timing_dir")
+elif [[ "$diag" == true || -n "${NIIHAN_TIMING_CONFIG_DIR:-}" ]]; then
+  echo "Missing timing profile. Rebuild simulation image or check mount." >&2
+  exit 2
+fi
 mkdir -p /data/maps /data/api /data/datasets
 if [[ ! -d /data/credentials ]]; then
   python3 "$root/scripts/create_api_credentials.py" /data/credentials
@@ -98,17 +111,13 @@ wait_for_topic /clock rosgraph_msgs/msg/Clock
 wait_for_topic "/$prefix/imu/data" sensor_msgs/msg/Imu --field header
 wait_for_topic "/$prefix/sensors/unitree_lidar/points" sensor_msgs/msg/PointCloud2 --field header
 start python3 "$sim/scripts/sensor_relay.py" "$prefix"
-diag="${NIIHAN_TIMING_DIAGNOSTICS:-false}"
-case "$diag" in true|false) ;; *) echo "Invalid NIIHAN_TIMING_DIAGNOSTICS" >&2; exit 2;; esac
-timing_dir="${NIIHAN_TIMING_CONFIG_DIR:-$(ros2 pkg prefix --share niihan_bringup)/config}"
-test -r "$timing_dir/simulation.yaml" || { echo "Missing timing profile. Rebuild simulation image or check mount." >&2; exit 2; }
-start bash "$root/scripts/run_industrial_preview.sh" "timing_diagnostics:=$diag" "timing_config_dir:=$timing_dir" use_sim_time:=true mode:=mapping \
+start bash "$root/scripts/run_industrial_preview.sh" "${preview_timing[@]}" use_sim_time:=true mode:=mapping \
   "environment_id:=$environment_id" cloud_topic:=/niihan/raw/lidar/points \
   navigation_scan_topic:=/niihan/navigation/scan "glim_config_dir:=$run/glim" \
   "site_identity_file:=$run/site_identity.txt" map_directory:=/data/maps \
   guard_status_topic:=/simulation_motion_gateway/guard_status
 start ros2 run niihan_bringup motion_gateway --ros-args \
-  -r __node:=simulation_motion_gateway -p use_sim_time:=true -p drive_enabled:=true -p "timing_diagnostics:=$diag" -p "timing_config_dir:=$timing_dir" \
+  -r __node:=simulation_motion_gateway -p use_sim_time:=true -p drive_enabled:=true "${gateway_timing[@]}" \
   -p hardened_mode:=true -p require_control_lease:=true -p require_spatial_policy:=true \
   -r /niihan/cmd_vel:=/niihan/cmd_vel/safe -r /niihan/drive/cmd_vel:=/niihan/simulation/drive/cmd_vel
 start python3 "$sim/vendor/adapters/$overlay.py"

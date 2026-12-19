@@ -1,0 +1,13 @@
+# From repository root, after -f compose.simulation.yaml. Testyard only.
+services:
+  testyard:
+    environment:
+      NIIHAN_TIMING_DIAGNOSTICS: "true"
+      NIIHAN_TIMING_CONFIG_DIR: /config/timing
+    volumes:
+      - type: bind
+        source: ./src/niihan_bringup/config
+        target: /config/timing
+        read_only: true
+        bind:
+          create_host_path: false

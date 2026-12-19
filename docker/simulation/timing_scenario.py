@@ -40,6 +40,7 @@ async def observe():
     active = False
     last_guard = None
     last = {}
+    last_source = {}
 
     def sample(name, info, stamp=None):
         source = info.get("source_timestamp") if isinstance(info, dict) else getattr(info, "source_timestamp", None)
@@ -50,7 +51,13 @@ async def observe():
         now = time.monotonic()
         gap = now-last.get(name, now)
         last[name] = now
-        emit("sample", name=name, source=source, ros=ros, age=age,
+        source_gap = None
+        if source:
+            delta = (source-last_source.get(name, source))*1e-9
+            last_source[name] = source
+            if delta > .1 and name in COMMANDS:
+                source_gap = delta
+        emit("sample", name=name, source=source, ros=ros, age=age, dds_gap=source_gap,
              epoch=epoch if active else None, gap=gap if gap > .1 and name in COMMANDS else None)
 
     def handler(name):
@@ -102,6 +109,8 @@ async def observe():
                     raise RuntimeError("Write the specified five map waypoints before recording")
                 state = mission["state"]
                 if previous is None:
+                    if not str(msg["slam"].get("environment_id", "")).startswith("testyard-sim-"):
+                        raise RuntimeError("Testyard only")
                     if state != "READY" or not msg["motion_guard"].get("fresh") or msg["motion_guard"]["latched"]:
                         raise RuntimeError("Require READY mission and fresh reset guard at start")
                     print("Route verified. Start the reviewed mission from the dashboard.", file=sys.stderr)
@@ -145,7 +154,7 @@ def main():
     since = int(time.time())
     with (args.directory / "trace.jsonl").open("wb") as trace:
         try:
-            subprocess.run(run + ["bash", "-ec",
+            subprocess.run(run + ["bash", "-c",
                 "source /opt/ros/jazzy/setup.bash && source /opt/niihan/scripts/environment.sh && "
                 "source /opt/niihan/install/local_setup.bash && exec python3 -u - --inside"],
                 input=Path(__file__).read_bytes(), stdout=trace, check=True, timeout=DURATION+45)
