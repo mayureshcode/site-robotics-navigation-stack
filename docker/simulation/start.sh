@@ -10,6 +10,12 @@ esac
 echo "[CONFIG] Headless mode: $HEADLESS"
 export ROS_DOMAIN_ID=190 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export GZ_PARTITION="site-sim-$scene" DISPLAY=:99 QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
+# Limit contention from software rendering and numerical worker pools.
+if [[ "$scene" == testyard && "$HEADLESS" == true ]]; then
+  export LP_NUM_THREADS="${LP_NUM_THREADS:-4}" OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+  export OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}" OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-PASSIVE}"
+  export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+fi
 umask 077
 root=/opt/niihan
 sim=/opt/site-sim
