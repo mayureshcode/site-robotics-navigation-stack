@@ -29,6 +29,20 @@ class TransitionTests(unittest.TestCase):
         ctx["holding"] = True
         self.assertFalse(eval(check, ctx))
 
+    def test_tf_boundary(self):
+        source = patch_gateway((SRC / "niihan_bringup/niihan_bringup/common_nodes.py").read_text())
+        method, = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)
+                   and n.name == "policy_pose"]
+        ctx = dict(math=math, rclpy=Mock(), TransformException=RuntimeError)
+        exec(compile(ast.Module([method], []), "policy_pose", "exec"), ctx)
+        robot = Mock(limits={"tf": .5}, timing_diagnostics=False)
+        robot.get_clock.return_value.now.return_value.nanoseconds = 1000000000
+        tf = robot.policy_tf.lookup_transform.return_value
+        tf.transform.translation = NS(x=1., y=2.)
+        for ns, expected in [(100000000, (1., 2.)), (100000001, None)]:
+            tf.header.stamp = NS(sec=1, nanosec=ns)
+            self.assertEqual(ctx["policy_pose"](robot, 0), expected)
+
     def test_guard(self):
         pkg = SRC / "niihan_bringup/niihan_bringup"
         source = (pkg / "common_nodes.py").read_text()
