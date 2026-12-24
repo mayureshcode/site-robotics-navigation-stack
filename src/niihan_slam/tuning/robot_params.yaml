@@ -1,0 +1,6 @@
+# Existing simulation envelope in metres. NOT a measured physical robot.
+# Specify the full outer rectangle (rear, front, right, left) relative to base_nav.
+rear_x: -0.35
+front_x: 0.35
+right_y: -0.25
+left_y: 0.25

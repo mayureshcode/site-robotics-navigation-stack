@@ -38,7 +38,9 @@ COPY --from=build /opt/niihan/.deps/jazzy/install/ .deps/jazzy/install/
 COPY scripts/environment.sh scripts/run_industrial_preview.sh scripts/
 RUN groupadd -g 10001 niihan && useradd -u 10001 -g niihan -m niihan && \
     mkdir -p /data /config && chown niihan:niihan /data
-RUN test -f install/share/niihan_dashboard/web/js/dashboard.js
+RUN test -f install/share/niihan_dashboard/web/js/dashboard.js && \
+    test -f install/share/niihan_slam/tuning/ekf.yaml && \
+    test -n "$(find /opt/niihan/install -name librviz_viewer.so -print -quit)"
 EXPOSE 8080 8081
 USER 10001:10001
 ENV PYTHONUNBUFFERED=1 NIIHAN_API_STATE_DIR=/data/api NIIHAN_API_SECURITY_CONFIG=/config/security.json

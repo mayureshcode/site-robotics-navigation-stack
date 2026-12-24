@@ -1,0 +1,12 @@
+# Commissioning starting values only. Variances are squared SI units.
+frequency: 30.0
+sensor_timeout: 0.2
+glim_fields: [x, y, yaw]
+wheel_fields: [vx, vyaw]
+# Planar pose [x, y, yaw] and twist [vx, vy, vyaw], after base conversion.
+glim_pose_variance: [0.0025, 0.0025, 0.0016]
+glim_twist_variance: [0.04, 0.04, 0.01]
+wheel_pose_variance: [0.25, 0.25, 0.09]
+wheel_twist_variance: [0.01, 0.04, 0.04]
+# x y z roll pitch yaw vx vy vz vroll vpitch vyaw ax ay az
+process_noise_diagonal: [0.05, 0.05, 0.06, 0.03, 0.03, 0.06, 0.025, 0.025, 0.04, 0.01, 0.01, 0.02, 0.01, 0.01, 0.015]

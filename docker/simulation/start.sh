@@ -40,6 +40,9 @@ elif [[ "$diag" == true || -n "${NIIHAN_TIMING_CONFIG_DIR:-}" ]]; then
   echo "Missing timing profile. Rebuild simulation image or check mount." >&2
   exit 2
 fi
+# Fail before starting Gazebo or the simulation gateway on invalid host tuning.
+tuning_dir="${NIIHAN_TUNING_DIR:-$(ros2 pkg prefix --share niihan_slam)/tuning}"
+python3 -c 'import sys; from niihan_slam.tuning import load_tuning; load_tuning(sys.argv[1], True, "/niihan/raw/lidar/points", "/niihan/navigation/scan")' "$tuning_dir"
 mkdir -p /data/maps /data/api /data/datasets
 if [[ ! -d /data/credentials ]]; then
   python3 "$root/scripts/create_api_credentials.py" /data/credentials

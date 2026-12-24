@@ -15,6 +15,7 @@ from nav_msgs.msg import OccupancyGrid
 from std_msgs.msg import String
 from tf2_ros import Buffer,TransformListener,TransformBroadcaster,TransformException
 from niihan_description.point_cloud_utils import xyz_array
+from .cloud_queue import attach_cloud_queue
 from .grid import rotation,icp_planar
 
 class SavedLocalizer(Node):
@@ -28,7 +29,8 @@ class SavedLocalizer(Node):
         self.tf=Buffer(node=self);self.listener=TransformListener(self.tf,self);self.broadcaster=TransformBroadcaster(self)
         self.status=self.create_publisher(String,'/niihan/localizer/status',10)
         self.declare_parameter("cloud_topic","/niihan/raw/lidar/points")
-        self.create_subscription(PointCloud2,self.get_parameter("cloud_topic").value,self.cloud,qos_profile_sensor_data)
+        enqueue=attach_cloud_queue(self,'odom')
+        self.create_subscription(PointCloud2,self.get_parameter("cloud_topic").value,enqueue,qos_profile_sensor_data)
         self.create_subscription(PoseWithCovarianceStamped,'/initialpose',self.initial,10)
         self.map_pub=self.create_publisher(OccupancyGrid,'/map',QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
         grid=saved['grid'];self.map=OccupancyGrid();self.map.header.frame_id='map';self.map.info.resolution=float(saved['resolution']);self.map.info.width=grid.shape[1];self.map.info.height=grid.shape[0];self.map.info.origin.position.x=self.map.info.origin.position.y=float(saved['origin']);self.map.info.origin.orientation.w=1.;self.map.data=grid.ravel().tolist();self.create_timer(1.,self.publish_map)

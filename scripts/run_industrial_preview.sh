@@ -14,11 +14,9 @@ fi
 source "$root/install/local_setup.bash"
 for argument in "$@"; do
     case "$argument" in
-        industrial_mode:=*|dashboard:=*|nav2_autostart:=*|nav2_config:=*)
+        industrial_mode:=*|dashboard:=*|nav2_autostart:=*)
             echo "Reserved launch argument: $argument" >&2; exit 2;;
     esac
 done
-share="$(ros2 pkg prefix --share niihan_slam)"
 exec ros2 launch niihan_slam navigation_preview.launch.py \
-    industrial_mode:=true dashboard:=true nav2_autostart:=false \
-    nav2_config:="$share/config/nav2_dynamic_avoidance_jazzy.yaml" "$@"
+    industrial_mode:=true dashboard:=true nav2_autostart:=false "$@"

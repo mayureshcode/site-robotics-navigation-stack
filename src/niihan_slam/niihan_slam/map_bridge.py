@@ -1,17 +1,17 @@
-"""Publish base odometry and a conservative flat-site map from estimated 3D poses."""
-import json,math,time,copy,uuid
+"""Track selected odometry and publish a conservative flat-site map from estimated 3D poses."""
+import json,time,copy,uuid
 from pathlib import Path
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile,DurabilityPolicy,qos_profile_sensor_data
 from nav_msgs.msg import OccupancyGrid,Odometry
-from sensor_msgs.msg import PointCloud2,Imu
-from geometry_msgs.msg import TransformStamped
+from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer,TransformListener,TransformException,TransformBroadcaster
+from tf2_ros import Buffer,TransformListener,TransformException
 from niihan_description.point_cloud_utils import xyz_array
+from .cloud_queue import attach_cloud_queue
 from .grid import Grid,rotation
 from .map_store import checkpoint,atomic_bytes,checkpoint_identity
 from niihan_bringup.deployment_guard import grid_fingerprint
@@ -39,17 +39,16 @@ class MapBridge(Node):
                 self.grid_digest=grid_fingerprint("map",grid.shape[1],grid.shape[0],
                     float(saved['resolution']),(origin,origin,0.),grid)
         self.ground_initialized=False
-        self.grid=Grid(param('resolution',.1));self.points={};self.last=None;self.received=0.;self.gyro=0.;self.cloud_stamp=None
+        self.grid=Grid(param('resolution',.1));self.points={};self.last=None;self.received=0.;self.cloud_stamp=None
         self.tf=Buffer(node=self);self.listener=TransformListener(self.tf,self)
         latched=QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map_pub=self.create_publisher(OccupancyGrid,'/map',latched)
         self.cloud_pub=self.create_publisher(PointCloud2,'/niihan/slam/map_cloud',qos_profile_sensor_data)
         self.status=self.create_publisher(String,'/niihan/slam/status',10)
-        self.odom_pub=self.create_publisher(Odometry,'/odom',10)
-        self.create_subscription(Odometry,'/glim_ros/odom',self.odom,10)
-        self.create_subscription(Imu,'/niihan/imu/data',lambda m:setattr(self,'gyro',m.angular_velocity.z),qos_profile_sensor_data)
+        self.create_subscription(Odometry,'/odom',self.odom,10)
         if self.mapping:
-            self.create_subscription(PointCloud2,'/glim_ros/points',self.cloud,10)
+            enqueue=attach_cloud_queue(self,'map','unitree_l2_link')
+            self.create_subscription(PointCloud2,'/glim_ros/points',enqueue,10)
             self.create_subscription(PointCloud2,'/glim_ros/map',self.optimized_map,latched)
         self.create_service(Trigger,'/niihan/slam/save_map',self.save)
         self.create_subscription(String,'/niihan/trial/status',self.trial,10)
@@ -58,22 +57,8 @@ class MapBridge(Node):
         self.declare_parameter('minimum_free_bytes',1073741824)
         if self.mapping and self.autosave_period>0:self.create_timer(self.autosave_period,self.autosave)
     def odom(self,msg):
-        try:
-            tf=self.tf.lookup_transform(msg.child_frame_id,'base_footprint',rclpy.time.Time())
-            p=msg.pose.pose.position;q=msg.pose.pose.orientation;t=tf.transform.translation
-            rot=rotation([q.x,q.y,q.z,q.w]);base=np.array([p.x,p.y,p.z])+rot@np.array([t.x,t.y,t.z])
-            # Simulator IMU and base axes align; this bridge refuses other rotations.
-            rq=tf.transform.rotation
-            if abs(rq.w)<.9999:return
-            out=Odometry();out.header=msg.header;out.child_frame_id='base_nav';out.pose.pose=copy.deepcopy(msg.pose.pose)
-            out.pose.pose.position.x,out.pose.pose.position.y,out.pose.pose.position.z=base.tolist()
-            v=msg.twist.twist.linear;body=rot.T@np.array([v.x,v.y,v.z]);out.twist.twist.linear.x,out.twist.twist.linear.y,out.twist.twist.linear.z=body.tolist();out.twist.twist.angular.z=self.gyro
-            out.pose.covariance=msg.pose.covariance;out.twist.covariance=msg.twist.covariance
-            yaw=math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
-            out.pose.pose.position.z=0.;out.pose.pose.orientation.x=out.pose.pose.orientation.y=0.
-            out.pose.pose.orientation.z=math.sin(yaw/2);out.pose.pose.orientation.w=math.cos(yaw/2)
-            self.odom_pub.publish(out);self.last=out;self.received=time.monotonic()
-        except (TransformException,ValueError):return
+        self.last=msg
+        self.received=time.monotonic()
     def cloud(self,msg):
         try:
             p=xyz_array(msg);p=p[np.isfinite(p).all(axis=1)]

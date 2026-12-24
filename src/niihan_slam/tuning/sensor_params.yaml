@@ -1,0 +1,6 @@
+# Existing scan projection window in metres. Extrinsics belong to calibrated TF.
+min_height: 0.10
+max_height: 1.8
+imu_topic: /niihan/imu/data
+# Leave empty to inherit the launch cloud_topic.
+cloud_topic: ''

@@ -1,0 +1,10 @@
+# glim | wheel | ekf. All modes keep /odom as the public Nav2 input.
+mode: glim
+glim_topic: /glim_ros/odom
+wheel_topic: /niihan/wheel/odom
+filtered_topic: /odometry/filtered
+# Seconds in the ROS clock. Invalid input never triggers a silent switch.
+max_age: 0.8
+future_tolerance: 0.03
+imu_tolerance: 0.12
+max_interpolation_gap: 0.25

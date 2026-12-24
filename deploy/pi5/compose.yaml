@@ -13,6 +13,7 @@ services:
     command:
       - use_sim_time:=false
       - mode:=auto
+      - tuning_dir:=/config/tuning
       - environment_id:=pi5-commissioning
       - glim_config_dir:=/config/glim
       - site_identity_file:=/config/site_identity.txt

@@ -11,6 +11,7 @@ x-simulation: &simulation
     - "127.0.0.1:8080:18080"
     - "127.0.0.1:8081:18081"
   environment:
+    NIIHAN_TUNING_DIR: /config/tuning
     NIIHAN_TIMING_DIAGNOSTICS: "${NIIHAN_TIMING_DIAGNOSTICS:-false}"
     ROS_DOMAIN_ID: "190"
     NIIHAN_HEADLESS: "${NIIHAN_HEADLESS:-true}"
@@ -31,11 +32,13 @@ services:
     command: [seaport]
     volumes:
       - seaport-data:/data
+      - "./src/niihan_slam/tuning:/config/tuning:ro"
   testyard:
     <<: *simulation
     command: [testyard]
     volumes:
       - testyard-data:/data
+      - "./src/niihan_slam/tuning:/config/tuning:ro"
       - type: bind
         source: ./docker/simulation/start.sh
         target: /opt/site-sim/scripts/start.sh

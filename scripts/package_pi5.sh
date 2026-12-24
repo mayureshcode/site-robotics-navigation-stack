@@ -21,26 +21,20 @@ docker run --rm --platform linux/arm64 --entrypoint /bin/bash "$image" -ec '
 source /opt/ros/jazzy/setup.bash
 source /opt/niihan/scripts/environment.sh
 source /opt/niihan/install/local_setup.bash
-for pkg in glim glim_ros niihan_bringup niihan_description niihan_dashboard niihan_slam nav2_bringup; do ros2 pkg prefix "$pkg"; done
+for pkg in glim glim_ros niihan_bringup niihan_description niihan_dashboard niihan_slam nav2_bringup robot_localization; do ros2 pkg prefix "$pkg"; done
 test -f /opt/niihan/install/share/niihan_dashboard/web/js/dashboard.js
 '
 # Verify a headless physical-clock preview with no external I/O or published ports.
 mkdir -p "$work/smoke_config"
 cp -R "$work/src/niihan_slam/config" "$work/smoke_config/glim"
-python3 - "$work/smoke_config/glim/config_ros.json" <<'PY'
-import json, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-d = json.loads(p.read_text())
-d["glim_ros"]["extension_modules"] = []
-p.write_text(json.dumps(d, indent=2) + "\n")
-PY
+# librviz_viewer.so exports GLIM ROS topics and TF even in the headless CPU build.
+cp -R "$work/src/niihan_slam/tuning" "$work/smoke_config/tuning"
 printf '%s\n' 'Uncalibrated headless startup test; no hardware attached.' > "$work/smoke_config/site_identity.txt"
 python3 "$work/scripts/create_api_credentials.py" "$work/smoke_credentials"
 cp "$work/smoke_credentials/security.json" "$work/smoke_config/security.json"
 # Temporary digest-only test config readable by the non-root container.
 chmod 0644 "$work/smoke_config/security.json"
-container="$(docker run -d --platform linux/arm64 --mount "type=bind,source=$work/smoke_config,target=/config,readonly" -e ROS_DOMAIN_ID=190 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST "$image" use_sim_time:=false mode:=mapping environment_id:=smoke glim_config_dir:=/config/glim site_identity_file:=/config/site_identity.txt map_directory:=/data/maps navigation_scan_topic:=/niihan/navigation/scan)"
+container="$(docker run -d --platform linux/arm64 --mount "type=bind,source=$work/smoke_config,target=/config,readonly" -e ROS_DOMAIN_ID=190 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST "$image" use_sim_time:=false mode:=mapping environment_id:=smoke tuning_dir:=/config/tuning glim_config_dir:=/config/glim site_identity_file:=/config/site_identity.txt map_directory:=/data/maps navigation_scan_topic:=/niihan/navigation/scan)"
 probe='import asyncio, json, sys, urllib.request, websockets
 token = sys.stdin.read().strip()
 async def main():
@@ -76,6 +70,7 @@ mkdir -p "$output"
 cp "$work/deploy/pi5/"* "$output/"
 cp "$work/scripts/create_api_credentials.py" "$output/"
 cp -R "$work/smoke_config/glim" "$output/reference_glim"
+cp -R "$work/smoke_config/tuning" "$output/reference_tuning"
 printf '%s\n' "$revision" > "$output/SOURCE_REVISION.txt"
 docker save "$image" | gzip > "$output/site-robotics-navigation-arm64.tar.gz"
 (
