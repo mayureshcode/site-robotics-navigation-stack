@@ -13,6 +13,12 @@ bash manage.sh status
 ```
 The installer validates the image checksum and architecture, creates private per-site credentials, and prepares persistent data. It does not install drivers or Docker. Keep this directory private and back up data separately. An unhealthy container is expected until the required sensor and safety inputs are present; do not bypass these checks. The container logs are bounded. Maps are not automatically saved by the hardened stack; use the supported checkpoint workflow only after calibration. When site/calibration changes, update the identity manifest and use a new environment_id in compose.yaml. Stop before editing configuration.
 
+## Tuning after installation
+
+Edit the five YAML files under `config/tuning/` on the Pi. Run `bash manage.sh stop` before changes and `bash manage.sh start` followed by `bash manage.sh status` afterward. The default odometry mode is `glim`. Keep physical motion disabled. Review TUNING.md and ODOMETRY_VALIDATION.md in the handover folder.
+
+Older packages may contain an empty extension list. Keep your calibrated GLIM files and set `glim_ros.extension_modules` in `config/glim/config_ros.json` to `["librviz_viewer.so"]`. This enables the headless ROS outputs. Install preserves existing files.
+
 ## Dashboard from the engineer's PC
 Both devices must be on the same reachable LAN. The dashboard and API intentionally listen only on Pi loopback. In a PC terminal (OpenSSH client), substitute the Pi account and actual IP:
 ```bash

@@ -51,6 +51,7 @@ def main():
     args.add_argument('--seconds', type=float, default=30., help='wall seconds')
     args.add_argument('--truth', help='Gazebo ground truth topic at the same base origin')
     args.add_argument('--saved', action='store_true')
+    args.add_argument('--baseline', action='store_true', help='expect the pre-upgrade Map Bridge publisher')
     opts = args.parse_args(remove_ros_args()[1:])
     samples, truth = [], []
     edges = {}
@@ -90,8 +91,9 @@ def main():
     while time.monotonic() < until:
         rclpy.spin_once(node, timeout_sec=.05)
     publishers = node.get_publishers_info_by_topic('/odom')
-    if [p.node_name for p in publishers] != ['lio_tf_filter']:
-        failures.add('expected exactly one public odometry publisher (lio_tf_filter)')
+    expected_node = 'slam_map_bridge' if opts.baseline else 'lio_tf_filter'
+    if [p.node_name for p in publishers] != [expected_node]:
+        failures.add(f'expected exactly one public odometry publisher ({expected_node})')
     names = [p.node_name for p in node.get_publishers_info_by_topic('/tf')]
     for edge in sorted(expected):
         owner = 'saved_map_localizer' if opts.saved and edge[0] == 'map' else 'lio_tf_filter'

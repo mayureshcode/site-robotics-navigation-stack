@@ -69,6 +69,7 @@ echo 'Physical-clock dashboard HTTP, observer authentication and telemetry smoke
 mkdir -p "$output"
 cp "$work/deploy/pi5/"* "$output/"
 cp "$work/scripts/create_api_credentials.py" "$output/"
+cp "$work/docs/"{TUNING,ODOMETRY,ODOMETRY_VALIDATION}.md "$output/"
 cp -R "$work/smoke_config/glim" "$output/reference_glim"
 cp -R "$work/smoke_config/tuning" "$output/reference_tuning"
 printf '%s\n' "$revision" > "$output/SOURCE_REVISION.txt"

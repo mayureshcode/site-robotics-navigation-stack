@@ -2,6 +2,13 @@
 
 **Engineering integration preview — not approved for physical autonomous operation.** This standalone ROS 2 navigation source is intended for software integration and simulation evaluation. The preview motion gateway is hard-disabled. Do not attach an actuator to internal or preview command topics.
 
+## Odometry and host tuning
+
+Start with the [Pi and simulation tuning guide](docs/TUNING.md). The default remains GLIM.
+Review the [audit and TF diagrams](docs/ODOMETRY.md) and [test results and pending release checks](docs/ODOMETRY_VALIDATION.md) before evaluating wheel-only or fused output.
+The industrial preview uses the packaged three-zone profile with a validated [host overlay](src/niihan_slam/tuning).
+The checkpoint below predates these changes.
+
 ## Handover checkpoint
 
 - Tested software revision: `c2052c1e8c29e1e9236a791fce12729670a9f98c`.

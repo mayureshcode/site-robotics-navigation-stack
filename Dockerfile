@@ -35,7 +35,7 @@ FROM dependencies AS runtime
 WORKDIR /opt/niihan
 COPY --from=build /opt/niihan/install/ install/
 COPY --from=build /opt/niihan/.deps/jazzy/install/ .deps/jazzy/install/
-COPY scripts/environment.sh scripts/run_industrial_preview.sh scripts/
+COPY scripts/environment.sh scripts/run_industrial_preview.sh scripts/measure_odometry.py scripts/
 RUN groupadd -g 10001 niihan && useradd -u 10001 -g niihan -m niihan && \
     mkdir -p /data /config && chown niihan:niihan /data
 RUN test -f install/share/niihan_dashboard/web/js/dashboard.js && \
