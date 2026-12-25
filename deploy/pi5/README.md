@@ -15,7 +15,7 @@ The installer validates the image checksum and architecture, creates private per
 
 ## Tuning after installation
 
-Edit the five YAML files under `config/tuning/` on the Pi. Run `bash manage.sh stop` before changes and `bash manage.sh start` followed by `bash manage.sh status` afterward. The default odometry mode is `glim`. Keep physical motion disabled. Review TUNING.md and ODOMETRY_VALIDATION.md in the handover folder.
+Edit the five YAML files under `config/tuning/` on the Pi. Run `bash manage.sh stop` before changes and `bash manage.sh start` followed by `bash manage.sh status` afterward. New installations default to `ekf` (GLIM + wheel odometry) for stationary integration evaluation. Existing installations preserve their tuning; if required, select `mode: ekf` in `config/tuning/odometry.yaml`. Both odometry inputs must be fresh. Use `glim` for regression comparison. Keep physical motion disabled. Review TUNING.md and ODOMETRY_VALIDATION.md in the handover folder.
 
 Older packages may contain an empty extension list. Keep your calibrated GLIM files and set `glim_ros.extension_modules` in `config/glim/config_ros.json` to `["librviz_viewer.so"]`. This enables the headless ROS outputs. Install preserves existing files.
 

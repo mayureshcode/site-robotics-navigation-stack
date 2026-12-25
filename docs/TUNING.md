@@ -1,6 +1,6 @@
 # Change a robot setting without rebuilding Docker
 
-The first upgrade needs a new image because the launch code changed. After that, edit the files on the host and restart the service. The container reads them through a read-only directory mount. Keep `mode: glim` for normal regression testing. Physical drive remains disabled in all three modes.
+The first upgrade needs a new image because the launch code changed. After that, edit the files on the host and restart the service. The container reads them through a read-only directory mount. New tuning templates select `mode: ekf` by default for simulation and stationary integration evaluation. Use `mode: glim` for baseline regression testing. Existing Pi installations retain their host configuration: select `mode: ekf` in `config/tuning/odometry.yaml` if it still uses another mode. EKF requires both fresh odometry inputs; no physical navigation approval is implied. Physical drive remains disabled in all three modes.
 
 ## First change on the Pi
 

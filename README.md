@@ -4,7 +4,7 @@
 
 ## Odometry and host tuning
 
-Start with the [Pi and simulation tuning guide](docs/TUNING.md). The default remains GLIM.
+Start with the [Pi and simulation tuning guide](docs/TUNING.md). New configurations default to EKF (GLIM + wheel odometry) for simulation and stationary integration evaluation. GLIM-only remains the regression baseline; existing host-mounted tuning is preserved.
 Review the [audit and TF diagrams](docs/ODOMETRY.md) and [test results and pending release checks](docs/ODOMETRY_VALIDATION.md) before evaluating wheel-only or fused output.
 The industrial preview uses the packaged three-zone profile with a validated [host overlay](src/niihan_slam/tuning).
 The checkpoint below predates these changes.

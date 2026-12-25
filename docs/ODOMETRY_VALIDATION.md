@@ -1,6 +1,6 @@
 # Odometry validation report
 
-**Decision** — Keep `glim` as the default. The numerical test supports further evaluation of `ekf` in simulation. There is no approval for physical navigation. The numbers below come from generated measurements. No recorded robot data was available.
+**Decision** — New tuning templates now select `ekf` for simulation and stationary integration evaluation; `glim` remains the regression baseline. The numerical test supports evaluation of `ekf`, not physical deployment. There is no approval for physical navigation. The numbers below come from generated measurements. No recorded robot data was available.
 
 ## Executed on x86-64 Linux
 
@@ -40,9 +40,13 @@ Repeating the same noise seeds makes the GLIM proxy's horizontal RMS identical a
 
 C++ core time per measurement on this host was 12.8 µs median and 18.4 µs p95. The input rates above were generated. The shipped EKF timer is configured for 30 Hz. **Actual output frequency, sensor-to-output latency and Pi load remain unmeasured.** An EKF timestamp near the present can reflect prediction while source measurements are older.
 
-## Pending validation on a running stack
+## Running stack validation
 
-This environment had no ROS 2 installation, Docker engine, Gazebo, Pi or live sensors. Neither image was built here. Launch tests do not establish real graph discovery, lifecycle activation, map accuracy or closed-loop navigation. Use the following acceptance plan before adoption.
+Windows Docker simulation was subsequently exercised with `mode: ekf`. The operator's terminal output showed successful Nav2 lifecycle activation and `/local_ekf` subscriptions to `/niihan/fusion/glim` and `/niihan/fusion/wheel`, plus the `/odometry/filtered` publisher. This is startup and graph evidence, not a measurement of fusion accuracy or proof of accepted sensor samples. Existing physical restrictions remain unchanged.
+
+### Remaining acceptance checks
+
+The original offline test environment had no ROS 2 installation, Docker engine, Gazebo, Pi or live sensors. Neither image was built there. Launch tests do not establish real graph discovery, lifecycle activation, map accuracy or closed-loop navigation. Use the following acceptance plan before adoption.
 
 1. Build both images once, verify the installed packages and GLIM output extension, and run the Pi package's stationary smoke check on an ARM64 build host. Keep the Pi gateway disabled. Confirm the dashboard reports missing sensors when disconnected.
 2. On simulation, start one scene, verify raw topics, TF and mapping, then record stationary, straight, in-place rotation, turns, slip and stop segments. Record the same raw LiDAR, IMU, wheel, static TF, clock and independent ground truth for replay. Exclude previously generated public odometry and dynamic TF from replay. Use separate isolated ROS domains or sequential runs.

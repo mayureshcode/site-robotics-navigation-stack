@@ -1,6 +1,6 @@
 # Odometry ownership and configuration audit
 
-This review covers the navigation preview in `mayureshcode/site-robotics-navigation-stack` at `40326f170c805e1d92bd7a9d97dcf638890ce2aa`. The implementation lives on `feat/pi5-odometry-fusion-config`. Physical movement remains disabled. Keep GLIM selected until the [validation gates](ODOMETRY_VALIDATION.md) pass.
+This review covers the navigation preview in `mayureshcode/site-robotics-navigation-stack` at `40326f170c805e1d92bd7a9d97dcf638890ce2aa`. The implementation lives on `feat/pi5-odometry-fusion-config`. Physical movement remains disabled. New templates select EKF for simulation and stationary integration evaluation. Retain GLIM for regression comparison; the [validation gates](ODOMETRY_VALIDATION.md) must pass before physical adoption.
 
 ## Before
 

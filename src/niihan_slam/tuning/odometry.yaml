@@ -1,5 +1,5 @@
 # glim | wheel | ekf. All modes keep /odom as the public Nav2 input.
-mode: glim
+mode: ekf
 glim_topic: /glim_ros/odom
 wheel_topic: /niihan/wheel/odom
 filtered_topic: /odometry/filtered
