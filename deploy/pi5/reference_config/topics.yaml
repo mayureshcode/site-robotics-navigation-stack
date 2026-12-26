@@ -1,0 +1,51 @@
+topics:
+  # Edit wiring here. Use unique absolute ROS names.
+  lidar_points: /niihan/raw/lidar/points
+  imu: /niihan/imu/data
+  processed_cloud: /niihan/sensors/lidar/points
+  scan: /niihan/navigation/scan
+  glim_odom: /glim_ros/odom
+  glim_points: /glim_ros/points
+  glim_map: /glim_ros/map
+  wheel_odom: /niihan/wheel/odom
+  fusion_glim: /niihan/fusion/glim
+  fusion_wheel: /niihan/fusion/wheel
+  filtered: /odometry/filtered
+  drive_healthy: /niihan/drive/healthy
+  safety_permitted: /niihan/safety/drive_permitted
+  cliff_status: /cliff/status
+  battery: /niihan/battery/state
+  gnss_map_pose: /niihan/gnss/map_pose
+  gnss_fix: /niihan/gnss/fix
+  gnss_quality: /niihan/gnss/quality
+  gnss_metrics: /niihan/gnss/metrics
+  gnss_alignment: /niihan/gnss/alignment
+  gnss_status: /niihan/gnss/status
+  cliff_scan: /cliff_scan
+
+  # Protected interfaces. drive_command identifies the intended driver input.
+  # The disabled gateway is always redirected to preview_command.
+  lio_tf: /niihan/lio/tf
+  odom: /odom
+  map: /map
+  map_cloud: /niihan/slam/map_cloud
+  slam_status: /niihan/slam/status
+  health: /niihan/health
+  motion_permitted: /niihan/motion_permitted
+  estop: /niihan/e_stop
+  control_permitted: /niihan/api/control_permitted
+  motion_intent: /niihan/api/motion_intent
+  speed_policy: /niihan/api/speed_policy
+  cmd_manual: /niihan/cmd_vel/manual
+  cmd_recovery: /niihan/cmd_vel/recovery
+  cmd_nav: /cmd_vel_smoothed
+  cmd_selected: /niihan/cmd_vel/selected
+  cmd_safe: /niihan/cmd_vel/safe
+  drive_command: /niihan/drive/cmd_vel
+  preview_command: /niihan/preview/drive/cmd_vel
+  guard_status: /motion_gateway/guard_status
+  initial_pose: /initialpose
+  geofence_mask: /niihan/geofence_mask
+  geofence_filter_info: /niihan/geofence_filter_info
+  collision_state: /niihan/collision_state
+  trial_status: /niihan/trial/status

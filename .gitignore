@@ -51,3 +51,10 @@ security.json
 
 # Reviewed, versioned simulation GLBs only; raw Blender projects remain excluded.
 !simulation/vendor/**/*.glb
+
+# Site-only deployment state and generated archives
+/deploy/pi5/config/
+/deploy/pi5/credentials/
+/deploy/pi5/data/
+/deploy/pi5/pi5-v1-backup/
+site-robotics-navigation-arm64.tar.gz

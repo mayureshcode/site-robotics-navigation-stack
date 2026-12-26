@@ -4,12 +4,12 @@ The first upgrade needs a new image because the launch code changed. After that,
 
 ## First change on the Pi
 
-Use the new handover package. `bash manage.sh install` copies missing templates from `reference_tuning` without overwriting existing calibration or tuning. Open a terminal in the handover folder.
+Complete the measured model and site setup in the Pi guide first. The installer prepares `config/` from `reference_config/`. Back up the entire private installation separately. Open a terminal in the handover folder.
 
 ```bash
 bash manage.sh stop
-cp -a config/tuning "tuning-backup-$(date +%Y%m%d-%H%M%S)"
-nano config/tuning/nav2_params.yaml
+cp -a config/nav2 "nav2-backup-$(date +%Y%m%d-%H%M%S)"
+nano config/nav2/nav2.yaml
 ```
 
 For a simple check, set `controller_server → ros__parameters → FollowPath → desired_linear_vel` from `0.2` to `0.15` m/s. Save the file, then run
@@ -38,7 +38,23 @@ A node that is still unconfigured may have no plugin parameters yet. Inspect the
 
 ## Which file to edit
 
-Paths below are relative to `config/tuning` on the Pi or `src/niihan_slam/tuning` in the source checkout.
+Pi v2 files are relative to the host's `config/` directory. The installer creates nested files from the repository defaults.
+
+| Pi v2 file | Sole editable settings |
+| --- | --- |
+| `topics.yaml` | Raw, processed, GLIM, fusion, filtered, GNSS, battery and hardware feedback endpoints. Protected rows are checked against the command and safety contract |
+| `ros_nodes.yaml` | Sensor frame rules, supervisor timeout, optional GNSS requirement, arbiter watchdog, conservative gateway caps, zone margin, timing diagnostics, map resolution, storage reserve and dashboard verification |
+| `bringup/hardware_pi5.yaml` | Validated system clock, disabled actuation, scan policy and fixed watchdog limits |
+| `nav2/nav2.yaml` | The five-section controller, planner, local and global costmap and velocity smoother overlay. A full copy of `nav2_dynamic_avoidance_jazzy.yaml` is also accepted if every protected field matches the shipped base. Only the overlay fields are imported. Prefer the shorter overlay |
+| `tuning/odometry.yaml` and `tuning/ekf.yaml` | Mode and freshness gates, filter rate, input selection and covariance. Keep topic names in topics.yaml |
+| `tuning/robot_params.yaml` and `tuning/sensor_params.yaml` | Measured footprint and scan projection heights |
+| `robot/`, `glim/`, `site_identity.txt` | Trusted measured model, site calibration and identity. GLIM input topic fields in legacy JSON are inactive and reported at startup |
+
+The Pi wrapper accepts identical duplicate arguments and rejects conflicting or reserved arguments. Pi v2 uses `pi_config_dir:=/config` and rejects competing launch overrides. To change the hardware clock profile or relax interlocks, a reviewed code change would be needed. Separate dashboard secrets stay in `config/security.json` with private token files outside the mount.
+
+### Legacy and simulation layout
+
+Paths below are relative to `src/niihan_slam/tuning` in the source checkout or the legacy tuning mount.
 
 | File | What changes | How to tune |
 | --- | --- | --- |
@@ -59,7 +75,7 @@ For a wheel-slip experiment, increase the relevant wheel twist **variance** only
 
 ## What stays protected
 
-All five YAML files are required, even in baseline mode. Accepted keys and numeric ranges are in `niihan_slam/tuning.py`. The packed dynamic avoidance profile remains the industrial base. The host overlay adjusts engineering values within bounds. The footprint feeds both maps and local inflation scaling also feeds the controller. The existing timing profile sets simulation control, smoothing, expected planner rates, collision timing and optional GLIM CPU settings.
+Each layout requires its complete file set, even in baseline mode. Accepted keys and numeric ranges are in `niihan_slam/tuning.py`. The packed dynamic avoidance profile remains the industrial base. The host overlay adjusts engineering values within bounds. The footprint feeds both maps and local inflation scaling also feeds the controller. The existing timing profile sets simulation control, smoothing, expected planner rates, collision timing and optional GLIM CPU settings.
 
 Launch controls the ROS clock, scan remap, behaviour tree paths, frame ownership, GLIM mapping switches, EKF planar mode, private channels and public output. It forces unknown-space planning off and retains wait-only industrial recovery, the collision command chain, dashboard authentication, lifecycle policy, geofencing, leases, stop rules, health checks and the disabled physical gateway. Smoother ceilings do not raise gateway limits. Tuning access does not confer permission to change safety policy.
 

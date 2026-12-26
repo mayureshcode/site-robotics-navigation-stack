@@ -14,3 +14,9 @@ log
 **/security.json
 **/*.sqlite*
 .env
+
+deploy/pi5/config
+deploy/pi5/credentials
+deploy/pi5/data
+deploy/pi5/pi5-v1-backup
+**/site-robotics-navigation-arm64.tar.gz

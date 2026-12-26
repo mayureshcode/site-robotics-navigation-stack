@@ -13,13 +13,10 @@ services:
     command:
       - use_sim_time:=false
       - mode:=auto
-      - tuning_dir:=/config/tuning
-      - environment_id:=pi5-commissioning
-      - glim_config_dir:=/config/glim
-      - site_identity_file:=/config/site_identity.txt
+      - pi_config_dir:=/config
+      - "environment_id:=${NIIHAN_ENVIRONMENT_ID:-pi5-commissioning}"
+      - "robot_model_urdf:=/config/robot/${NIIHAN_MODEL_FILE:-robot_model.urdf.xacro}"
       - map_directory:=/data/maps
-      - cloud_topic:=/niihan/raw/lidar/points
-      - navigation_scan_topic:=/niihan/navigation/scan
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     stop_grace_period: 30s

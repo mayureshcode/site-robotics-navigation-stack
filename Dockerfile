@@ -4,7 +4,7 @@ FROM ${ROS_BASE} AS dependencies
 SHELL ["/bin/bash","-o","pipefail","-c"]
 RUN case "$(dpkg --print-architecture)" in amd64|arm64) true ;; *) false ;; esac && \
     apt-get update && apt-get install -y --no-install-recommends \
-      build-essential cmake git pkg-config ca-certificates tini \
+      build-essential cmake git pkg-config ca-certificates tini vim-tiny \
       python3-vcstool python3-colcon-common-extensions python3-pytest \
       python3-numpy python3-scipy python3-yaml python3-opencv \
       python3-serial python3-websockets python3-aiohttp \
@@ -39,6 +39,7 @@ COPY scripts/environment.sh scripts/run_industrial_preview.sh scripts/measure_od
 RUN groupadd -g 10001 niihan && useradd -u 10001 -g niihan -m niihan && \
     mkdir -p /data /config && chown niihan:niihan /data
 RUN test -f install/share/niihan_dashboard/web/js/dashboard.js && \
+    test -f install/share/niihan_description/urdf/robot_model.urdf.xacro.example && \
     test -f install/share/niihan_slam/tuning/ekf.yaml && \
     test -n "$(find /opt/niihan/install -name librviz_viewer.so -print -quit)"
 EXPOSE 8080 8081

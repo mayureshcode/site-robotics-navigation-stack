@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- Copy to robot_model.urdf.xacro. Replace ALL six placeholders with measured
+     triples in metres and radians. Confirm the frames and GLIM calibration.
+     This intentionally incomplete TF skeleton contains no wheel or body geometry. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="niihan_measured">
+  <link name="base_footprint"/>
+  <link name="base_link"/>
+  <link name="unitree_l2_link"/>
+  <link name="imu_link"/>
+  <xacro:macro name="mount" params="parent child xyz rpy">
+    <joint name="${child}_mount" type="fixed">
+      <parent link="${parent}"/>
+      <child link="${child}"/>
+      <origin xyz="${xyz}" rpy="${rpy}"/>
+    </joint>
+  </xacro:macro>
+  <xacro:mount parent="base_footprint" child="base_link" xyz="MEASURE_BASE_XYZ" rpy="MEASURE_BASE_RPY"/>
+  <xacro:mount parent="base_link" child="unitree_l2_link" xyz="MEASURE_LIDAR_XYZ" rpy="MEASURE_LIDAR_RPY"/>
+  <xacro:mount parent="base_link" child="imu_link" xyz="MEASURE_IMU_XYZ" rpy="MEASURE_IMU_RPY"/>
+</robot>

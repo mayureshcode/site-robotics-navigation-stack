@@ -2,6 +2,12 @@
 
 **Engineering integration preview — not approved for physical autonomous operation.** This standalone ROS 2 navigation source is intended for software integration and simulation evaluation. The preview motion gateway is hard-disabled. Do not attach an actuator to internal or preview command topics.
 
+## Pi 5 hardware integration v2
+
+Start with the [Pi installation and upgrade guide](deploy/pi5/README.md). The first build creates the handover package. Further tuning uses host files and a restart. Measured mounts, footprint and calibration are required. New installs default to EKF with physical output disabled.
+
+Review the [Rev2 comparison and diagrams](docs/PI5_V2_AUDIT.md) and [validation record](docs/PI5_V2_VALIDATION.md) before handing the image to a site engineer.
+
 ## Odometry and host tuning
 
 Start with the [Pi and simulation tuning guide](docs/TUNING.md). New configurations default to EKF (GLIM + wheel odometry) for simulation and stationary integration evaluation. GLIM-only remains the regression baseline; existing host-mounted tuning is preserved.

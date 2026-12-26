@@ -1,5 +1,6 @@
 """Single public odometry and local TF authority for the preview stack."""
 from collections import deque
+import json
 
 import numpy as np
 import rclpy
@@ -13,6 +14,7 @@ from sensor_msgs.msg import Imu
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
 
+from .authority import Authorities
 from .odometry import (Gate, MapAlignment, covariance, fresh, glim_base, inverse,
                        matrix, planar, vector)
 from .tuning import GLIM_INPUT, WHEEL_INPUT
@@ -82,6 +84,11 @@ class TfFilter(Node):
             self.inputs = {k: self.create_publisher(Odometry, topic, 20) for k, topic in
                            [('glim', GLIM_INPUT), ('wheel', WHEEL_INPUT)]}
             self.listen(Odometry, '/odometry/filtered', self.filtered, 20)
+        model = param('model_edges', '').value
+        self.authorities = Authorities(json.loads(model), self.mapping) if model else None
+        if self.authorities:
+            self.create_subscription(TFMessage, '/tf', self.monitor_tf, 100)
+            self.create_timer(.5, self.check_authorities)
         self.get_logger().info(f'Odometry mode {self.mode}, mapping={self.mapping}')
 
     def now(self):
@@ -101,8 +108,29 @@ class TfFilter(Node):
                 self.warn(exc)
         self.create_subscription(kind, topic, callback, qos)
 
+    def monitor_tf(self, msg):
+        for t in msg.transforms:
+            self.authorities.observe(t.header.frame_id, t.child_frame_id, False)
+
+    def check_authorities(self):
+        def names(topic):
+            return [p.node_name if p.node_namespace == '/' else p.node_namespace + '/' + p.node_name
+                    for p in self.get_publishers_info_by_topic(topic)]
+        required = {'/odom': 'lio_tf_filter', '/robot_description': 'robot_state_publisher',
+                    '/tf_static': 'robot_state_publisher'}
+        if self.mode == 'ekf':
+            required.update({GLIM_INPUT: 'lio_tf_filter', WHEEL_INPUT: 'lio_tf_filter',
+                             '/odometry/filtered': 'local_ekf'})
+        publishers = {}
+        for topic, owner in required.items():
+            resolved = self.resolve_topic_name(topic)
+            publishers[resolved] = (owner, names(resolved))
+        self.authorities.check(names('/tf'), publishers)
+
     def static_tf(self, msg):
         for t in msg.transforms:
+            if self.authorities:
+                self.authorities.observe(t.header.frame_id, t.child_frame_id, True)
             if t.child_frame_id in ('odom', 'base_footprint', 'base_nav'):
                 self.warn(f'unexpected static owner of {t.child_frame_id}')
                 continue
@@ -184,6 +212,8 @@ class TfFilter(Node):
         self.emit(msg, stamp, flat @ self.tilt)
 
     def emit(self, msg, stamp, base):
+        if self.authorities and not self.authorities.ready:
+            raise ValueError('Waiting for unique TF and odometry authorities')
         self.gate.accept('output', stamp, self.now())
         self.public.publish(msg)
         self.pub.publish(TFMessage(transforms=[

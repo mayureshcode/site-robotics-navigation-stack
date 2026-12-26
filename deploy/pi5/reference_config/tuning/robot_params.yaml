@@ -1,0 +1,6 @@
+# Measure the full physical footprint relative to base_nav, in metres.
+# Unset values intentionally block startup.
+rear_x: null
+front_x: null
+right_y: null
+left_y: null

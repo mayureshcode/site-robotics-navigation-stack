@@ -16,20 +16,18 @@ check_image() {
 case "${1:-help}" in
   install)
     check_host
-    command -v python3 >/dev/null
+    python3 -c 'import yaml' || { echo 'Install python3-yaml on the Pi.' >&2; exit 2; }
+    [[ "$#" == 1 || ( "$#" == 2 && "$2" == --migrate ) ]] || { echo 'Use install [--migrate]' >&2; exit 2; }
     sha256sum -c SHA256SUMS.txt
     gzip -dc "$archive" | docker load
     check_image
-    mkdir -p config/tuning data
-    for f in reference_tuning/*.yaml; do
-      dest="config/tuning/$(basename "$f")"
-      if [[ ! -e "$dest" ]]; then install -m 0644 "$f" "$dest"; fi
-    done
-    if [[ ! -d config/glim ]]; then cp -R reference_glim config/glim; fi
-    if [[ ! -e config/site_identity.txt ]]; then
-      printf '%s\n' 'PI5 integration preview; reference configuration NOT hardware calibrated.' > config/site_identity.txt
-    fi
+    mkdir -p data
+    python3 prepare_config.py install reference_config config "${@:2}"
     if [[ ! -e credentials/security.json ]]; then
+      if [[ -e config/security.json || -e credentials/observer.token || -e credentials/operator.token ]]; then
+        echo 'Incomplete credentials. Restore the matching credential set from backup.' >&2
+        exit 2
+      fi
       umask 077
       python3 create_api_credentials.py credentials
       umask 022
@@ -37,22 +35,35 @@ case "${1:-help}" in
     test -f credentials/observer.token
     test -f credentials/operator.token
     # Only the digest configuration goes into the container, never plaintext tokens.
-    sudo install -o root -g 10001 -m 0640 credentials/security.json config/security.json
-    chmod 0755 config config/glim config/tuning
+    if [[ -e config/security.json ]]; then
+      sudo cmp -s credentials/security.json config/security.json || {
+        echo 'Digest mismatch. Restore matching site credentials without overwriting them.' >&2; exit 2;
+      }
+    else
+      sudo install -o root -g 10001 -m 0640 credentials/security.json config/security.json
+    fi
     sudo chown 10001:10001 data
     sudo chmod 0700 data
-    echo 'Installed. Reference GLIM settings are for stationary startup only; calibrate before connecting live sensors.'
+    echo 'Installed. Complete the measured model, footprint, GLIM and site identity before startup. See README.md.'
     ;;
   start)
     check_host
     check_image
-    test -r config/site_identity.txt
-    test -f config/security.json
-    for f in config.json config_ros.json config_sensors.json; do test -r "config/glim/$f"; done
-    for f in nav2_params robot_params sensor_params odometry ekf; do
-      test -r "config/tuning/$f.yaml" || { echo "Missing config/tuning/$f.yaml" >&2; exit 2; }
+    for file in topics.yaml ros_nodes.yaml site_identity.txt bringup/hardware_pi5.yaml nav2/nav2.yaml \
+                tuning/{odometry,ekf,sensor_params,robot_params}.yaml glim/{config,config_ros,config_sensors}.json; do
+      [[ -s "config/$file" ]] || { echo "Missing or empty config/$file" >&2; exit 2; }
     done
+    [[ -s config/security.json ]] || { echo 'Missing config/security.json' >&2; exit 2; }
     "${compose[@]}" up -d --force-recreate --no-build --pull never
+    for attempt in $(seq 1 30); do
+      if "${compose[@]}" logs --no-color navigation-preview | grep 'NAVIGATION INTEGRATION PREVIEW' >/dev/null; then break; fi
+      if [[ -z "$("${compose[@]}" ps -q --status running navigation-preview)" || "$attempt" == 30 ]]; then
+        "${compose[@]}" logs --tail=60 navigation-preview >&2
+        echo 'Preview validation failed or timed out. Check the configuration and logs.' >&2
+        exit 2
+      fi
+      sleep 1
+    done
     "${compose[@]}" ps
     echo 'Physical drive disabled. Nav2 is not automatically activated.'
     echo "From your PC: ssh -N -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 $(id -un)@<PI-IP>"
@@ -71,6 +82,6 @@ case "${1:-help}" in
     cat credentials/observer.token
     ;;
   *)
-    echo 'Usage: bash manage.sh {install|start|status|stop|token}'
+    echo 'Usage: bash manage.sh {install [--migrate]|start|status|stop|token}'
     ;;
 esac

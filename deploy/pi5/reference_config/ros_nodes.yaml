@@ -1,0 +1,34 @@
+# Set true only after verifying the model, footprint, GLIM and hardware calibration.
+# This acknowledgement does not enable physical actuation.
+measurements_verified: false
+sensor_adapter:
+  ros__parameters:
+    gravity_aligned_height: true
+    scan_frame: base_nav
+    relay_camera: false
+health_supervisor:
+  ros__parameters:
+    sensor_timeout: 1.0
+    require_gnss: false
+command_arbiter:
+  ros__parameters:
+    watchdog_timeout: 0.5
+motion_gateway:
+  ros__parameters:
+    max_linear_speed: 0.05
+    max_angular_speed: 0.10
+    speed_zone_margin_m: 0.5
+    timing_diagnostics: true
+slam_map_bridge:
+  ros__parameters:
+    resolution: 0.1
+    minimum_free_bytes: 1073741824
+niihan_dashboard_node:
+  ros__parameters:
+    global_frame: map
+    robot_base_frame: base_footprint
+    pose_max_age: 1.0
+    pose_future_tolerance: 0.1
+    pose_freeze_timeout: 3.0
+    goal_verify_position_tolerance: 0.25
+    arrival_dwell_seconds: 1.0

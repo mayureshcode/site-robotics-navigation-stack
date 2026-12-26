@@ -75,12 +75,50 @@ def validate(key, value, spec):
     return value
 
 
-def load_tuning(root, sim, cloud, scan, nav_file=''):
+def extract_nav(key, supplied, factory, allowed):
+    """Project a complete Nav2 file onto the same guarded schema as the overlay."""
+    if allowed is not None and not isinstance(allowed, dict):
+        return supplied
+    if isinstance(factory, dict):
+        if type(supplied) is not dict or supplied.keys() != factory.keys():
+            raise ValueError(f'{key}: full profile must match the packaged Jazzy structure')
+        selected = {}
+        for name, value in factory.items():
+            spec = (allowed or {}).get(name)
+            field = extract_nav(f'{key}.{name}', supplied[name], value, spec)
+            if spec is not None:
+                selected[name] = field
+        return selected
+    if isinstance(factory, list):
+        if type(supplied) is not list or len(supplied) != len(factory):
+            raise ValueError(f'{key}: protected list changed')
+        for i, value in enumerate(factory):
+            extract_nav(f'{key}[{i}]', supplied[i], value, None)
+    elif type(supplied) is not type(factory) or supplied != factory:
+        raise ValueError(f'{key}: protected field must match the packaged Jazzy profile')
+
+
+def load_tuning(root, sim, cloud, scan, nav_file='', *, pi_topics=None, nav_base=None):
     result = {}
     for name, schema in PROFILE.items():
         path = Path(nav_file) if name == 'nav2_params' and nav_file else Path(root)/(name+'.yaml')
         try:
-            result[name] = validate(name, yaml.load(path.read_text(), Loader=UniqueLoader), schema)
+            data = yaml.load(path.read_text(), Loader=UniqueLoader)
+            if (name == 'nav2_params' and nav_base is not None and type(data) is dict
+                    and data.keys() != schema.keys()):
+                factory = yaml.load(Path(nav_base).read_text(), Loader=UniqueLoader)
+                data = extract_nav(name, data, factory, schema)
+                print(f'{path}: validated full Nav2 profile. Only tuning fields are imported. '
+                      'Launch owns clock, frame and topic routing, BTs, wait-only recovery, '
+                      'unknown-space policy, collision chain, footprint and derived inflation.', flush=True)
+            if pi_topics is not None and name in ('odometry', 'sensor_params'):
+                wiring = (dict(glim_topic='glim_odom', wheel_topic='wheel_odom',
+                               filtered_topic='filtered') if name == 'odometry'
+                          else dict(imu_topic='imu', cloud_topic='lidar_points'))
+                if not isinstance(data, dict) or data.keys() & wiring.keys():
+                    raise ValueError('Move topic keys to topics.yaml using the Pi migration tool')
+                data.update({key: pi_topics[port] for key, port in wiring.items()})
+            result[name] = validate(name, data, schema)
         except (OSError, ValueError, yaml.YAMLError, OverflowError) as exc:
             raise ValueError(f'Invalid configuration {path}: {exc}') from exc
     od, ek, sensors = (result[k] for k in ('odometry', 'ekf', 'sensor_params'))
