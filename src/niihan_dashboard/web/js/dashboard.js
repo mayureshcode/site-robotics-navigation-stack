@@ -6,6 +6,7 @@ let authenticated = false, ownsControl = false, renewTimer = null, latestTelemet
 const readOnlyActions = new Set(['get_map','get_robot_info','get_capture','get_gps_alignment']);
 let nav2Ready = false;
 let simulationOperator = false;
+let hardwareOperator = false;
 
 // DOM Elements
 const elConn = document.getElementById('conn-status');
@@ -75,7 +76,24 @@ window.addEventListener('load', () => {
     document.getElementById('btn-fit-map').addEventListener('click', () => viewer2d.fitMap());
     const panel = document.createElement('section');
     panel.style.cssText = 'padding:10px;background:#202936;color:white;display:flex;flex-wrap:wrap;gap:8px;align-items:center';
-    panel.innerHTML = '<strong>SECURED SESSION</strong><select id="secure-principal"><option value="operator">Simulation operator</option><option value="observer">Read-only observer</option></select><input id="operator-token" type="password" autocomplete="off" placeholder="Access token"><button id="secure-connect">Connect / authenticate</button><button id="secure-acquire">Acquire control</button><button id="secure-release">Release control</button><button id="secure-confirm">Approve map policy</button><button id="secure-reset">Reset simulation guard</button><span id="secure-state">Disconnected</span>';
+    panel.innerHTML = '<strong>SECURED SESSION</strong><select id="secure-principal"><option value="operator">Simulation operator</option><option value="observer">Read-only observer</option><option value="hardware">Commissioning operator</option></select><input id="operator-token" type="password" autocomplete="off" placeholder="Access token"><button id="secure-connect">Connect / authenticate</button><button id="secure-acquire">Acquire control</button><button id="secure-release">Release control</button><button id="secure-confirm">Approve map policy</button><button id="secure-reset">Reset simulation guard</button><span id="secure-state">Disconnected</span>';
+    panel.insertAdjacentHTML('beforeend', `
+        <span id="hardware-controls" hidden>
+          <button id="hw-reset" disabled>Reset hardware fault</button>
+          <button id="hw-arm" disabled>Arm physical drive</button>
+          <button id="hw-stop" disabled style="background:#faad26">Disarm and stop</button>
+        </span>
+        <span id="drive-checks" style="flex-basis:100%;font-size:13px"></span>`);
+    const start = document.getElementById('btn-start-mission');
+    start.insertAdjacentHTML('beforebegin', `
+        <div style="grid-column:1/-1"><label>Patrol <select id="patrol-mode">
+          <option value="once">Once</option><option value="count">Total cycles</option>
+          <option value="continuous">Continuous</option></select></label>
+        <input id="patrol-count" type="number" min="1" max="10000" step="1" value="2"
+               aria-label="Total patrol cycles" style="width:70px" hidden></div>`);
+    document.getElementById('patrol-mode').onchange = e => {
+        document.getElementById('patrol-count').hidden = e.target.value !== 'count';
+    };
     document.body.prepend(panel);
     document.getElementById('secure-connect').onclick = () => {
         if (ws && ws.readyState !== WebSocket.CLOSED) { showCommandStatus('Disconnect or release the current session first.'); return; }
@@ -84,9 +102,15 @@ window.addEventListener('load', () => {
         input.value = '';
         if (token) connectWebSocket(token, document.getElementById('secure-principal').value);
     };
+    document.getElementById('hw-stop').onclick = () => sendCommand({action:'disarm_hardware'});
+    document.getElementById('hw-reset').onclick = () => sendCommand({action:'reset_hardware_guard'});
+    document.getElementById('hw-arm').onclick = () => {
+        confirmHardware('arm_hardware', 'Confirm the robot is stationary, the area is clear and the independent stop is available.', 'Arm physical drive');
+    };
     document.getElementById('secure-acquire').onclick = () => sendCommand({action:'acquire_control'});
     document.getElementById('secure-release').onclick = () => sendCommand({action:'release_control'});
     document.getElementById('secure-confirm').onclick = () => {
+        if (hardwareOperator) return confirmHardware('confirm_map_policy', 'Approve this map and operating boundary?', 'Approve');
         if (confirm('Approve the displayed map and operating boundary?')) sendCommand({action:'confirm_map_policy'});
     };
     document.getElementById('secure-reset').onclick = () => {
@@ -94,6 +118,29 @@ window.addEventListener('load', () => {
     };
     window.addEventListener('pagehide', () => { if (ws) ws.close(); });
 });
+
+// Native confirm pauses renewals. Never keep a pending approval across sessions.
+function confirmHardware(action, question, label) {
+    const map = latestTelemetry?.map_id, session = ws, guard = latestTelemetry?.motion_guard;
+    if (!ownsControl || !map || !guard?.fresh || guard.enabled) {
+        showCommandStatus('Acquire control and verify the map and disarmed gateway first.'); return;
+    }
+    const dialog = document.createElement('dialog');
+    dialog.innerHTML = '<form method="dialog"><p></p><button value="cancel">Cancel</button> <button value="yes"></button></form>';
+    dialog.querySelector('p').textContent = question;
+    dialog.querySelector('[value="yes"]').textContent = label;
+    document.body.append(dialog);
+    dialog.onclose = () => {
+        dialog.remove();
+        const current = latestTelemetry?.motion_guard;
+        if (dialog.returnValue !== 'yes' || !hardwareOperator || session !== ws ||
+                map !== latestTelemetry?.map_id || !current?.fresh || current.enabled) return;
+        if (action === 'arm_hardware' && (current.state !== 'ready_for_commissioning' ||
+                current.challenge !== guard.challenge)) return;
+        sendCommand({action});
+    };
+    dialog.showModal();
+}
 
 function showCommandStatus(message, success = false) {
     const element = document.getElementById('command-status');
@@ -108,12 +155,14 @@ function sendCommand(command) {
     }
     const action = command.action;
     if (!simulationOperator && !readOnlyActions.has(action)) {
-        showCommandStatus('Read-only hardware validation: commands disabled.'); return false;
+        if (!hardwareOperator) {
+            showCommandStatus('Read-only session. Operator access required.'); return false;
+        }
     }
     if (!ownsControl && !readOnlyActions.has(action) && !['acquire_control','estop'].includes(action)) {
         showCommandStatus('Acquire exclusive control first.'); return false;
     }
-    const mapActions = ['set_geofence','clear_geofence','confirm_map_policy','reset_simulation_guard','clear_estop','add_waypoint','update_waypoint','delete_waypoint','reorder_waypoint','clear_mission','write_mission','nav_goal','start_mission','resume_mission','joystick'];
+    const mapActions = ['arm_hardware','reset_hardware_guard','set_geofence','clear_geofence','confirm_map_policy','reset_simulation_guard','clear_estop','add_waypoint','update_waypoint','delete_waypoint','reorder_waypoint','clear_mission','write_mission','nav_goal','start_mission','resume_mission','joystick'];
     if (mapActions.includes(action) && (!latestTelemetry?.map_id || mapData?.map_id !== latestTelemetry.map_id || performance.now()-lastTelemetryAt > 1000)) {
         showCommandStatus('Wait for a fresh matching visual map.'); return false;
     }
@@ -135,12 +184,19 @@ function updateGeofenceViews(polygon) {
 
 function motionReady() {
     const t = latestTelemetry, g = t?.motion_guard;
-    return Boolean(authenticated && simulationOperator && ownsControl && t && performance.now()-lastTelemetryAt < 1000 &&
-        t.slam?.simulation === true && mapData?.map_id === t.map_id && t.pose_valid && t.nav2_ready && !t.estop && t.map_policy_ready &&
+    if (!authenticated || !ownsControl || !t || performance.now()-lastTelemetryAt >= 1000) return false;
+    const matching = hardwareOperator
+        ? t.operating_mode === 'hardware_commissioning' && t.clock_type === 'ros_system' &&
+          t.slam?.simulation === false && g?.state === 'armed' && t.health_fresh &&
+          Boolean(t.map_id) && mapData?.map_id === t.map_id
+        : simulationOperator && t.slam?.simulation === true && mapData?.map_id === t.map_id;
+    return Boolean(matching && t.pose_valid && t.nav2_ready && !t.estop && t.map_policy_ready &&
         t.hardware_health?.ready && g?.fresh && g.enabled && !g.latched && g.prerequisites);
 }
 let lastTelemetryAt = -Infinity;
 function connectWebSocket(token, principal) {
+    const hardware = principal === 'hardware';
+    if (hardware) principal = 'operator';
     ws = new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:8081`);
 
     ws.onopen = () => {
@@ -151,7 +207,9 @@ function connectWebSocket(token, principal) {
 
     ws.onclose = () => {
         isConnected = false;
-        authenticated = ownsControl = simulationOperator = false;
+        authenticated = ownsControl = simulationOperator = hardwareOperator = false;
+        document.getElementById('hardware-controls').hidden = true;
+        document.getElementById('drive-checks').textContent = '';
         latestTelemetry = null;
         mapData = null;
         interactionMode = 'NONE'; tempPolygon = [];
@@ -184,11 +242,15 @@ function connectWebSocket(token, principal) {
         const data = JSON.parse(event.data);
 
         if (data.type === 'authentication') {
-            simulationOperator = principal === 'operator' && data.success === true && data.role === 'operator' && data.clock_type === 'simulation';
-            authenticated = simulationOperator || (principal === 'observer' && data.success === true && data.role === 'viewer' && ['simulation','ros_system'].includes(data.clock_type));
-            for (const id of ['secure-acquire','secure-release','secure-confirm','secure-reset']) document.getElementById(id).disabled = !simulationOperator;
+            hardwareOperator = hardware && data.success === true && data.role === 'operator' &&
+                data.clock_type === 'ros_system' && data.operating_mode === 'hardware_commissioning';
+            simulationOperator = !hardware && principal === 'operator' && data.success === true && data.role === 'operator' && data.clock_type === 'simulation';
+            authenticated = hardwareOperator || simulationOperator || (principal === 'observer' && data.success === true && data.role === 'viewer' && ['simulation','ros_system'].includes(data.clock_type));
+            for (const id of ['secure-acquire','secure-release','secure-confirm']) document.getElementById(id).disabled = !(simulationOperator || hardwareOperator);
+            document.getElementById('secure-reset').hidden = !simulationOperator;
+            document.getElementById('hardware-controls').hidden = !hardwareOperator;
             isConnected = authenticated;
-            elConn.textContent = authenticated ? (simulationOperator ? 'AUTHENTICATED' : 'OBSERVER CONNECTED') : 'AUTH FAILED';
+            elConn.textContent = authenticated ? (simulationOperator || hardwareOperator ? 'AUTHENTICATED' : 'OBSERVER CONNECTED') : 'AUTH FAILED';
             elConn.className = authenticated ? 'status-badge ok' : 'status-badge error';
             if (!authenticated) ws.close();
             return;
@@ -224,7 +286,7 @@ function connectWebSocket(token, principal) {
             const g = data.motion_guard || {};
             document.getElementById('secure-state').textContent =
                 (ownsControl ? 'CONTROL OWNED' : 'READ ONLY') + ' | Policy: ' + (data.map_policy_ready?'approved':'pending') +
-                ' | Guard: ' + (!g.fresh?'stale':g.latched?'latched ('+g.reason+')':'reset') +
+                ' | Guard: ' + (!g.fresh?'stale':g.latched?'latched ('+g.reason+')':g.state || 'reset') +
                 ' | ' + (motionReady()?'MOTION READY':'MOTION INHIBITED');
             if (g.fresh && (g.first_fault || g.failed)) {
                 const f = g.first_fault || g.failed;
@@ -264,7 +326,32 @@ function connectWebSocket(token, principal) {
 
 function updateTelemetry(data) {
     const runtimeEl = document.getElementById('runtime-mode');
-    if (runtimeEl) runtimeEl.textContent = (data.slam || {}).simulation === true ? 'SIMULATION' : (data.clock_type === 'ros_system' ? 'HARDWARE PREVIEW — DRIVE DISABLED' : 'UNKNOWN');
+    if (runtimeEl) runtimeEl.textContent = data.operating_mode === 'hardware_commissioning'
+        ? 'PHYSICAL COMMISSIONING' : data.clock_type === 'ros_system' ? 'HARDWARE PREVIEW — DISABLED' : 'SIMULATION';
+    const guard = data.motion_guard || {};
+    const hw = data.operating_mode === 'hardware_commissioning';
+    if (hw && (!motionReady() || data.mode !== 'MANUAL')) releaseHardwareJoystick();
+    const idle = hardwareOperator && ownsControl && guard.fresh && guard.stationary &&
+        guard.prerequisites && !guard.intent && !guard.enabled && !data.estop;
+    document.getElementById('hw-arm').disabled = !idle || guard.state !== 'ready_for_commissioning';
+    document.getElementById('hw-reset').disabled = !idle || !guard.latched;
+    document.getElementById('hw-stop').disabled = !(hardwareOperator && ownsControl);
+    const checks = [`Odom ${data.odometry_mode || 'unknown'}`];
+    if (hw) btnAuto.disabled = !data.autonomy_validated;
+    else btnAuto.disabled = false;
+    if (data.clock_type === 'ros_system') {
+        checks.push(hw ? (guard.fresh ? guard.state : 'Gateway stale') : 'Preview only');
+        if (hw) checks.push(data.autonomy_validated ? 'AUTO validated' : 'Manual only');
+        const signals = data.health_fresh ? data.hardware_health?.checks : {supervisor:false};
+        const gates = hw && guard.fresh ? guard.checks : {};
+        for (const [key, ok] of Object.entries({...signals, ...gates})) {
+            checks.push(`${key} ${ok ? 'OK' : 'BLOCKED'}`);
+        }
+        if (guard.fresh) checks.push(...(guard.graph_errors || []));
+    }
+    const detail = document.getElementById('drive-checks');
+    detail.style.cssText = 'flex-basis:100%;font-size:13px;max-height:64px;overflow:auto;overflow-wrap:anywhere';
+    detail.textContent = checks.join(' · ');
     const slamEl = document.getElementById('slam-status');
     if (slamEl) slamEl.textContent = 'SLAM: ' + ((data.slam || {}).backend || 'unknown');
     const mapState=document.getElementById('tel-map-state');
@@ -340,7 +427,9 @@ function updateTelemetry(data) {
     renderWaypointTable();
     const completed = waypoints.filter(waypoint => waypoint.status === 'COMPLETED').length;
     const active = waypoints.find(waypoint => waypoint.status === 'ACTIVE');
-    missionProgress.textContent = `${completed}/${waypoints.length} reached${active ? ` · Active WP ${active.id}` : ''}`;
+    for (const id of ['patrol-mode','patrol-count']) document.getElementById(id).disabled = missionIsRunning;
+    const cycle = m.cycle ? `Cycle ${m.cycle}/${m.repeat === 'continuous' ? '∞' : m.repeat} · ` : '';
+    missionProgress.textContent = `${cycle}${completed}/${waypoints.length} reached${active ? ` · Active WP ${active.id}` : ''}`;
     const navigation = data.navigation || {state: 'UNKNOWN', message: ''};
     document.getElementById('navigation-status').textContent = `NAVIGATION: ${navigation.state}${navigation.message ? ` — ${navigation.message}` : ''}${Number.isFinite(navigation.xyz_error_m)?` · ${navigation.verification_source||'XYZ'} error ${navigation.xyz_error_m.toFixed(3)} m`:''}`;
     document.getElementById('btn-start-mission').disabled =
@@ -425,7 +514,12 @@ document.getElementById('btn-write-mission').addEventListener('click', () => {
 });
 
 document.getElementById('btn-start-mission').addEventListener('click', () => {
-    sendCommand({action: "start_mission"});
+    const mode = document.getElementById('patrol-mode').value;
+    const count = document.getElementById('patrol-count');
+    if (mode === 'count' && (!count.value || !count.checkValidity())) {
+        showCommandStatus('Enter 1–10000 total cycles.'); return;
+    }
+    sendCommand({action: "start_mission", repeat: mode === 'continuous' ? mode : mode === 'count' ? Number(count.value) : 1});
 });
 
 document.getElementById('btn-pause-mission').addEventListener('click', () => sendCommand({action:'pause_mission'}));
@@ -539,7 +633,19 @@ let isDraggingJoy = false;
 const maxLinearSpeed = 1.0;
 const maxAngularSpeed = 1.5;
 
-joyKnob.addEventListener('mousedown', () => { isDraggingJoy = true; });
+function releaseHardwareJoystick() {
+    if (!hardwareOperator || (!isDraggingJoy && !joyTimer)) return;
+    isDraggingJoy = false;
+    clearInterval(joyTimer);
+    joyTimer = null;
+    joyCmd = {x: 0, z: 0};
+    joyKnob.style.top = joyKnob.style.left = '50px';
+    sendCommand({action:'estop'});
+}
+window.addEventListener('blur', releaseHardwareJoystick);
+joyKnob.addEventListener('mousedown', () => {
+    isDraggingJoy = !hardwareOperator || (motionReady() && latestTelemetry.mode === 'MANUAL');
+});
 document.addEventListener('mouseup', () => {
     if (isDraggingJoy) {
         isDraggingJoy = false;

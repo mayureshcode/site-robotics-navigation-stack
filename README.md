@@ -1,12 +1,12 @@
 # Site Robotics Navigation Stack
 
-**Engineering integration preview — not approved for physical autonomous operation.** This standalone ROS 2 navigation source is intended for software integration and simulation evaluation. The preview motion gateway is hard-disabled. Do not attach an actuator to internal or preview command topics.
+**Commissioning candidate. Hardware acceptance remains open.** Hardware boots disarmed and defaults to preview. Only the separate Pi commissioning profile can route protected commands to the external drive. Never attach a driver to an internal, simulation or preview topic.
 
-## Pi 5 hardware integration v2
+## Pi 5 hardware commissioning v3
 
 Start with the [Pi installation and upgrade guide](deploy/pi5/README.md). The first build creates the handover package. Further tuning uses host files and a restart. Measured mounts, footprint and calibration are required. New installs default to EKF with physical output disabled.
 
-Review the [Rev2 comparison and diagrams](docs/PI5_V2_AUDIT.md) and [validation record](docs/PI5_V2_VALIDATION.md) before handing the image to a site engineer.
+Read the [restriction audit and diagrams](docs/PI5_V3_PLAN.md), [commissioning and patrol guide](docs/PI5_V3_GUIDE.md) and [validation record](docs/PI5_V3_VALIDATION.md). Earlier checkpoint and preview sections below describe the baseline. Use the Pi deployment folder for v3.
 
 ## Odometry and host tuning
 

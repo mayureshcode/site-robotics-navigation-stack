@@ -1,6 +1,12 @@
 profile: hardware_pi5
 use_sim_time: false
 sync_scan_tf: false
+# Hardware starts disarmed. Set operating_mode to hardware_commissioning
+# only after the drive interface and independent stop have been reviewed.
+operating_mode: hardware_preview
+# Permit AUTO requests only after supervised hardware validation.
+autonomy_validated: false
+# Legacy startup flag. True would request automatic motion and is rejected.
 drive_enabled: false
 # Always uses factory limits. Simulation settings cannot override these.
 limits: {command: 0.25, health: 0.30, lease: 0.50, intent: 0.50, wheel: 0.50, policy: 0.50, map: 3.0, tf: 0.50}

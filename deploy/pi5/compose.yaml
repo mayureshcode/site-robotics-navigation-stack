@@ -1,6 +1,6 @@
 services:
   navigation-preview:
-    image: site-robotics-navigation:pi5-integration-arm64
+    image: site-robotics-navigation:pi5-commissioning-v3-arm64
     pull_policy: never
     platform: linux/arm64
     network_mode: host
@@ -17,6 +17,22 @@ services:
       - "environment_id:=${NIIHAN_ENVIRONMENT_ID:-pi5-commissioning}"
       - "robot_model_urdf:=/config/robot/${NIIHAN_MODEL_FILE:-robot_model.urdf.xacro}"
       - map_directory:=/data/maps
+    # Liveness only. A live supervisor may correctly inhibit motion.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          source /opt/ros/jazzy/setup.bash &&
+          source /opt/niihan/scripts/environment.sh &&
+          source /opt/niihan/install/local_setup.bash &&
+          python3 -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/', timeout=2).close()" &&
+          timeout 8 ros2 topic echo /niihan/health --once --full-length >/dev/null
+      interval: 15s
+      timeout: 12s
+      start_period: 60s
+      retries: 3
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     stop_grace_period: 30s

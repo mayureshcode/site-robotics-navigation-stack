@@ -24,7 +24,7 @@ topics:
   cliff_scan: /cliff_scan
 
   # Protected interfaces. drive_command identifies the intended driver input.
-  # The disabled gateway is always redirected to preview_command.
+  # Preview redirects to preview_command. Only secured commissioning uses drive_command.
   lio_tf: /niihan/lio/tf
   odom: /odom
   map: /map

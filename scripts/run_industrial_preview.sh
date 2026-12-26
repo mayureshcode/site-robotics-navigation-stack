@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Integration preview only. External sensor streams required; physical actuation disabled.
+# Secured navigation entrypoint. No CLI drive enable, even for commissioning.
 set -eo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${NIIHAN_API_SECURITY_CONFIG:?Set path to the private API digest configuration}"
@@ -65,6 +65,6 @@ else
     require_file "${seen[site_identity_file]}"
     require_file "${seen[glim_config_dir]}/config.json"
 fi
-echo "Jazzy overlay $root/install. Physical drive disabled. Effective mode and routes follow validation."
+echo "Jazzy overlay $root/install. Startup disarmed. Effective mode and routes follow validation."
 exec ros2 launch niihan_slam navigation_preview.launch.py \
     industrial_mode:=true dashboard:=true nav2_autostart:=false "${arguments[@]}"

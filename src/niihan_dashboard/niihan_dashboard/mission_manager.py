@@ -11,6 +11,8 @@ class MissionManager:
         self.geofence_manager = geofence_manager
         self.next_id = 1
         self.message = ''
+        self.cycle = 0
+        self.repeat = 1
 
     def _ensure_editable(self):
         if self.state in ('RUNNING', 'PAUSING', 'PAUSED'):
@@ -28,6 +30,8 @@ class MissionManager:
         return values
 
     def _edited(self):
+        self.cycle = 0
+        self.repeat = 1
         self.state = 'EDITING' if self.waypoints else 'IDLE'
         self.current_waypoint_index = 0
         self.message = 'Write the mission after editing it.'
@@ -88,17 +92,33 @@ class MissionManager:
         self.message = 'Mission ready.'
         return True, f'MISSION WRITTEN\n{len(self.waypoints)} WAYPOINTS\nFRAME: map'
 
-    def start_mission(self):
+    def start_mission(self, repeat=1):
+        if repeat != 'continuous' and (type(repeat) is not int or not 1 <= repeat <= 10000):
+            raise ValueError('Select 1–10000 total cycles or continuous patrol.')
         if not self.waypoints or self.state != 'READY':
             return False
         self.state = 'RUNNING'
+        self.repeat = repeat
+        self.cycle = 1
+        self._begin_cycle()
+        return True
+
+    def _begin_cycle(self):
         self.current_waypoint_index = 0
         self.message = 'Navigating to waypoint 1.'
         for wp in self.waypoints:
             wp.pop('capture_id', None)
             wp['status'] = 'PENDING'
         self.waypoints[0]['status'] = 'ACTIVE'
-        return True
+
+    def another_cycle(self):
+        return self.state == 'RUNNING' and (self.repeat == 'continuous' or self.cycle < self.repeat)
+
+    def next_cycle(self):
+        if not self.another_cycle() or any(w['status'] != 'COMPLETED' for w in self.waypoints):
+            raise ValueError('Patrol requires a running mission and verified arrivals.')
+        self.cycle += 1
+        self._begin_cycle()
 
     def cancel_mission(self):
         self.state = 'CANCELLED'
@@ -109,7 +129,7 @@ class MissionManager:
 
     def get_status(self):
         return {
-            'state': self.state,
+            'state': self.state, 'cycle': self.cycle, 'repeat': self.repeat,
             'waypoints_count': len(self.waypoints),
             'current_index': self.current_waypoint_index,
             'waypoints': self.waypoints,

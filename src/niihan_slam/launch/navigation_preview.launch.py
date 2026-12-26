@@ -1,8 +1,10 @@
-"""Navigation-only integration preview. Physical motor output is always disabled.
+"""Navigation with preview by default and supervised Pi commissioning.
 External I/O supplies sensors, safety and wheel feedback. Pi v2 owns calibrated
 mounts through robot_state_publisher. Legacy/simulation TF stays external.
 """
 import atexit
+import math
+import secrets
 import json, os, re, shutil, tempfile
 from pathlib import Path
 import yaml
@@ -64,6 +66,12 @@ def stack(context):
         profile = load_profile(timing_dir, sim)
     except (OSError, ValueError, yaml.YAMLError, OverflowError) as exc:
         raise ValueError(f'Invalid timing profile in {timing_dir}: {exc}') from exc
+    operating = 'simulation' if sim else profile['operating_mode']
+    commissioning = operating == 'hardware_commissioning'
+    if commissioning and not pi:
+        raise ValueError('Commissioning requires secured pi_config_dir and the calibrated Pi model')
+    # One launch only. Never place the key in ROS parameters, argv or persisted files.
+    private_env = {'NIIHAN_COMMISSION_SESSION': secrets.token_hex(32)} if commissioning else {}
     if not pi:
         tuning_path=Path(arg('tuning_dir')).expanduser() if arg('tuning_dir') else share/'tuning'
         tuning=load_tuning(tuning_path,sim,arg('cloud_topic') or '/niihan/raw/lidar/points',
@@ -152,6 +160,8 @@ def stack(context):
                 routes.append(('/odometry/filtered',od['filtered_topic']))
             if pi:
                 routes = remaps(topics)
+            if commissioning and name in ('motion_gateway', 'niihan_dashboard_node'):
+                kwargs['additional_env'] = private_env.copy()
             if model and name == 'lio_tf_filter':
                 kwargs['on_exit'] = [Shutdown(reason='Odometry authority exited')]
             kwargs['remappings'] = [(a,b) for a,b in routes if a!=b] + list(kwargs.get('remappings',[]))
@@ -174,9 +184,24 @@ def stack(context):
                       max_height=sensors['max_height'], sync_scan_tf=profile['sync_scan_tf'])
         gateway = {'timing_config_dir':timing_dir,'drive_enabled':False,'require_control_lease':industrial,
                    'require_spatial_policy':industrial,'hardened_mode':hardened}
-        dashboard = dict(timing_diagnostics=diagnostics, require_health=True,
+        routes = [('/niihan/cmd_vel','/niihan/cmd_vel/safe')]
+        if commissioning:
+            r = tuning['robot_params']
+            gateway.update(commissioning=True, footprint_radius=math.hypot(
+                max(-r['rear_x'], r['front_x']), max(-r['right_y'], r['left_y'])))
+        else:
+            routes.append(('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel'))
+        dashboard = dict(operating_mode=operating, odometry_mode=od['mode'],
+                         autonomy_validated=profile.get('autonomy_validated', False),
+                         timing_diagnostics=diagnostics, require_health=True,
                          slam_cloud_topic='/niihan/slam/map_cloud', obstacle_hold_enabled=False,
                          hardened_mode=hardened, guard_status_topic=arg('guard_status_topic') or '/motion_gateway/guard_status')
+        if commissioning:
+            dashboard['geofence_margin'] = max(.45, gateway['footprint_radius'])
+        arbiter = dict(require_estop_state=hardened, commissioning=commissioning,
+                       allow_auto=profile.get('autonomy_validated', False))
+        if commissioning:
+            arbiter['source_timeout'] = profile['limits']['command']
         if not pi:
             sensor.update(gravity_aligned_height=True, scan_frame='base_nav', relay_camera=False)
             gateway.update(timing_diagnostics=diagnostics)
@@ -187,10 +212,9 @@ def stack(context):
             node('niihan_slam','tf_filter','lio_tf_filter',[router]),
             node('niihan_slam','map_bridge','slam_map_bridge',[{'mapping':mode=='mapping','output_directory':str(directory),'map_file':str(map_file or ''),'environment_id':env,'require_map_context':industrial,'autosave_period':0.0 if industrial else 60.0}]),
             node('niihan_bringup','sensor_adapter','sensor_adapter',[sensor]),
-            node('niihan_description','command_arbiter','command_arbiter',[{'require_estop_state':hardened}],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
-            node('niihan_bringup','health_supervisor','health_supervisor',[{'hardened_mode':hardened,'require_cliff':hardened and not sim,'require_safety_input':hardened and not sim}]),
-            # Hard-coded false until physical safety and closed-loop validation are approved.
-            node('niihan_bringup','motion_gateway','motion_gateway',[gateway],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/safe'),('/niihan/drive/cmd_vel','/niihan/preview/drive/cmd_vel')]),
+            node('niihan_description','command_arbiter','command_arbiter',[arbiter],remappings=[('/niihan/cmd_vel','/niihan/cmd_vel/selected'),('/niihan/cmd_vel/nav','/cmd_vel_smoothed')]),
+            node('niihan_bringup','health_supervisor','health_supervisor',[{'pi_profile':bool(pi),'hardened_mode':hardened,'require_cliff':hardened and not sim,'require_safety_input':hardened and not sim}]),
+            node('niihan_bringup','motion_gateway','motion_gateway',[gateway],remappings=routes),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(str(desc/'launch'/'niihan_navigation.launch.py')),launch_arguments={'use_sim_time':str(sim).lower(),'autostart':arg('nav2_autostart'),'params_file':str(generated),'bt_xml':str(share/'config'/'navigate_to_pose_position_jazzy.xml')}.items())]
         if od['mode']=='ekf':
             nodes.append(node('robot_localization','ekf_node','local_ekf',[ekf_parameters(ek)]))
@@ -207,10 +231,13 @@ def stack(context):
         print(f"Clock={profile['profile']} timing={timing_dir} GLIM={calibration} identity={identity} "
               f"model={model or 'external TF'} mode={mode} maps={directory}", flush=True)
         print('Route: /cmd_vel_smoothed -> arbiter -> /niihan/cmd_vel/selected -> collision monitor '
-              '-> /niihan/cmd_vel/safe -> disabled gateway -> /niihan/preview/drive/cmd_vel', flush=True)
+              '-> /niihan/cmd_vel/safe -> gateway ->',
+              topics['drive_command'] if commissioning else '/niihan/preview/drive/cmd_vel', flush=True)
         # Shutdown events precede child termination. Keep GLIM files until launch exits.
         atexit.register(shutil.rmtree, config_root, ignore_errors=True)
-        print('NAVIGATION INTEGRATION PREVIEW: physical drive disabled; no motor command topic exposed.',flush=True)
+        print(f'NAVIGATION CONFIG VALIDATED mode={operating} startup=disarmed', flush=True)
+        if not commissioning:
+            print('NAVIGATION INTEGRATION PREVIEW: physical drive disabled; no motor command topic exposed.',flush=True)
         return nodes
     except Exception:
         shutil.rmtree(config_root,ignore_errors=True); raise

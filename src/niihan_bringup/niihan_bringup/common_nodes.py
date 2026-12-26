@@ -19,6 +19,7 @@ from .timing import timed, CommandIntervals, fault
 from .deployment_guard import FaultLatch, fresh, sample_valid, cap_increase, approach_margin
 from tf2_ros import Buffer, TransformListener, TransformException
 from niihan_description.point_cloud_utils import xyz_array
+from . import commissioning as pi
 from .contracts import DriveState, project_scan, enu
 from .spatial_policy import validate_zones, limits_at, validate_operating_area, inside_operating_area
 
@@ -140,6 +141,7 @@ class HealthSupervisor(Node):
         self.last = {}
         self.stamps = {}
         self.hardened = parameter(self, 'hardened_mode', False)
+        self.pi_profile = parameter(self, 'pi_profile', False)
         wheel_requested = parameter(self, 'require_wheel_feedback', False)
         self.require_wheel = self.hardened or wheel_requested
         self.require_safety_input = parameter(self, 'require_safety_input', False)
@@ -170,6 +172,9 @@ class HealthSupervisor(Node):
         self.create_timer(0.1,self.check,clock=self.steady)
 
     def seen(self, topic, msg):
+        if self.pi_profile and not pi.frame_ok(topic, msg):
+            self.last.pop(topic, None)
+            return
         if isinstance(msg,LaserScan) and not any(math.isfinite(v) and msg.range_min<=v<=msg.range_max for v in msg.ranges):return
         if isinstance(msg,PointCloud2) and (not msg.width or not {'x','y','z'}.issubset({f.name for f in msg.fields})):return
         if isinstance(msg,Imu) and not all(math.isfinite(v) for v in (msg.angular_velocity.x,msg.angular_velocity.y,msg.angular_velocity.z)):return
@@ -198,14 +203,20 @@ class HealthSupervisor(Node):
     def cliff_status(self,msg):
         self.cliff=msg.data
         self.last['cliff']=time.monotonic()
+        if self.pi_profile and self.cliff != 'SAFE':
+            self.allowed.publish(Bool(data=False))
 
     def safety_input(self,msg):
         self.safety_ok=bool(msg.data)
         self.last['safety_input']=time.monotonic()
+        if self.pi_profile and not self.safety_ok:
+            self.allowed.publish(Bool(data=False))
 
     def drive_health(self,msg):
         self.drive_ok=msg.data
         self.last['drive']=time.monotonic()
+        if self.pi_profile and not self.drive_ok:
+            self.allowed.publish(Bool(data=False))
 
     def check(self):
         now=time.monotonic()
@@ -222,8 +233,12 @@ class HealthSupervisor(Node):
         if self.require_cliff and (self.cliff != 'SAFE' or now-self.last.get('cliff',-math.inf)>self.timeout):
             faults.append('cliff_unavailable')
         permission=Bool();permission.data=not faults;self.allowed.publish(permission)
+        indicators = {t: t not in faults for t in required}
+        indicators.update(drive=self.drive_ok and 'drive' not in faults,
+                          safety='independent_safety_input_unavailable' not in faults,
+                          cliff='cliff_unavailable' not in faults)
         status=String();status.data=json.dumps({'ready':not faults,'faults':faults,'gnss_quality':self.quality,
-                                               'require_gnss':self.require_gnss,'cliff':self.cliff})
+                                               'require_gnss':self.require_gnss,'cliff':self.cliff,'checks':indicators})
         self.status.publish(status)
 
 
@@ -233,12 +248,25 @@ class MotionGateway(Node):
         self.steady=Clock(clock_type=ClockType.STEADY_TIME)
         self.state=DriveState(enabled=parameter(self,'drive_enabled',False))
         self.hardened=parameter(self,'hardened_mode',False)
-        # This repository has no commissioned physical driver. Never enable
-        # the hardened gateway for physical motion from an unapproved profile.
-        if self.state.enabled and not self.get_parameter('use_sim_time').value:
-            raise ValueError('Enabled output is simulation-only pending physical commissioning')
-        profile = load_profile(parameter(self, 'timing_config_dir', ''),
-                               self.get_parameter('use_sim_time').value)
+        sim = self.get_parameter('use_sim_time').value
+        profile = load_profile(parameter(self, 'timing_config_dir', ''), sim)
+        self.physical = parameter(self, 'commissioning', False)
+        if self.physical != (profile.get('operating_mode') == pi.PHYSICAL):
+            raise ValueError('Gateway mode conflicts with the launch profile')
+        if sim and self.resolve_topic_name('/niihan/drive/cmd_vel') == '/niihan/drive/cmd_vel':
+            raise ValueError('Simulation requires an isolated command topic')
+        if self.state.enabled and not sim:
+            raise ValueError('Hardware can never start armed')
+        if self.physical:
+            if (not self.hardened or sim or self.resolve_topic_name('/niihan/cmd_vel') != '/niihan/cmd_vel/safe'
+                    or self.resolve_topic_name('/niihan/drive/cmd_vel') != '/niihan/drive/cmd_vel'):
+                raise ValueError('Commissioning requires the hardened collision-monitored Pi path')
+            self.authorization = pi.Authorization(pi.launch_key())
+            self.graph_at = self.safety_at = -math.inf
+            self.graph_faults = ['Waiting for ROS discovery']
+            self.safety_ok = False
+            self.create_subscription(Bool, '/niihan/safety/drive_permitted', self.safety_input, 1)
+            self.create_subscription(String, pi.CHANNEL, self.authorize, 1)
         self.limits = profile['limits']
         self.state.timeout = self.limits['command']
         self.guard=FaultLatch()
@@ -253,6 +281,8 @@ class MotionGateway(Node):
         self.max_angular=parameter(self,'max_angular_speed',0.6)
         if not all(math.isfinite(v) and v > 0 for v in (self.max_linear,self.max_angular)):
             raise ValueError("Invalid commissioned speed caps")
+        if self.physical and (self.max_linear > .30 or self.max_angular > .60):
+            raise ValueError('Hardware speed cap exceeded')
         self.require_lease = parameter(self, "require_control_lease", False)
         self.require_spatial = parameter(self, "require_spatial_policy", False)
         self.zone_margin = parameter(self, "speed_zone_margin_m", .5)
@@ -286,7 +316,8 @@ class MotionGateway(Node):
             self.intent_since=-math.inf
             self.last_guard_report=-math.inf
             self.zone_margin=max(self.zone_margin,approach_margin(
-                parameter(self,'simulation_footprint_radius',.45),
+                (max(.45, parameter(self,'footprint_radius',.45)) if self.physical
+                 else parameter(self,'simulation_footprint_radius',.45)),
                 parameter(self,'simulation_pose_uncertainty',.05),self.max_linear,
                 parameter(self,'simulation_reaction_time',.5),
                 parameter(self,'simulation_braking_deceleration',.5)))
@@ -297,12 +328,67 @@ class MotionGateway(Node):
             self.create_subscription(Bool,"/niihan/api/motion_intent",self.motion_intent,10)
             self.create_subscription(Odometry,"/niihan/wheel/odom",self.wheel,qos_profile_sensor_data)
             self.guard_pub=self.create_publisher(String,"~/guard_status",10)
-            self.create_service(Trigger,"~/reset_fault",self.reset_fault)
-        self.pub=self.create_publisher(Twist,'/niihan/drive/cmd_vel',10)
-        self.create_subscription(Twist,'/niihan/cmd_vel',self.command,10)
+            if not self.physical:
+                self.create_service(Trigger,"~/reset_fault",self.reset_fault)
+        self.pub=self.create_publisher(Twist,'/niihan/drive/cmd_vel',1 if self.physical else 10)
+        self.create_subscription(Twist,'/niihan/cmd_vel',self.command,1 if self.physical else 10)
         self.create_subscription(Bool,'/niihan/motion_permitted',self.permission,10)
         self.create_subscription(Bool,'/niihan/e_stop',self.estop,LATCHED)
         self.create_timer(0.02,self.tick,clock=self.steady)
+
+    def safety_input(self, msg):
+        self.safety_at = time.monotonic()
+        self.safety_ok = msg.data
+        if not msg.data:
+            self.trip('independent_permission_lost', fault('safety_permission', 0., .3))
+            self.tick()
+
+    def physical_checks(self, now, force=False):
+        if force or not fresh(now, self.graph_at, .1):
+            self.graph_faults = pi.graph_errors(self)
+            self.graph_at = now
+        return {
+            'graph': not self.graph_faults,
+            'safety_permission': self.safety_ok and fresh(now, self.safety_at, .3),
+            'wheel_feedback': fresh(now, self.wheel_time, self.limits['wheel']),
+            'stop_clear': self.estop_seen and not self.state.estop,
+            'health': self.state.permitted and fresh(now, self.permission_time, self.limits['health']),
+            'control': self.lease_ok and fresh(now, self.lease_time, self.limits['lease']),
+            'intent_heartbeat': fresh(now, self.intent_time, self.limits['intent']),
+            'map_policy': bool(self.policy and self.map_id == self.policy[0]
+                               and fresh(now, self.policy_time, self.limits['policy'])
+                               and fresh(now, self.map_time, self.limits['map'])),
+            'armed_map': not self.state.enabled or self.authorization.bound_map == self.map_id,
+        }
+
+    def revoke(self):
+        if self.state.enabled:
+            self.authorization.invalidate()
+        self.state.enabled = False
+        self.state.received = -math.inf
+        self.last_output = (0., 0.)
+
+    def authorize(self, msg):
+        now = time.monotonic()
+        request = self.authorization.verify(msg.data, now, self.map_id)
+        if request is None:
+            return
+        action, ticket = request
+        ok = False
+        if (not self.state.enabled and self.wheel_stationary and not self.intent
+              and all(self.physical_checks(now, force=True).values()) and self.prerequisites(now)):
+            if action == 'reset_hardware_guard' and self.guard.latched:
+                ok = self.guard.reset(now, True, self.wheel_stationary, not self.intent)
+            elif action == 'arm_hardware' and not self.guard.latched:
+                self.authorization.bound_map = self.map_id
+                self.guard.epoch = now
+                self.state.enabled = True
+                ok = True
+            self.state.received = -math.inf
+            self.last_output = (0., 0.)
+        self.authorization.last = {'ticket': ticket, 'ok': ok}
+        self.last_guard_report = -math.inf
+        self.tick()
 
     def trip(self, reason, detail):
         if self.timing_diagnostics and not self.guard.latched:
@@ -315,7 +401,12 @@ class MotionGateway(Node):
     @timed
     def command(self,msg):
         now = time.monotonic()
+        if getattr(self, 'physical', False) and (not self.state.enabled or not self.intent):
+            self.state.received = -math.inf
+            return
         self.state.receive(msg.linear.x,msg.angular.z,now)
+        if getattr(self, 'physical', False) and not math.isfinite(self.state.received):
+            self.trip('invalid_command', fault('protected_command', None, self.state.timeout))
         if self.intervals:
             self.intervals.add(now, self.get_logger())
 
@@ -400,6 +491,10 @@ class MotionGateway(Node):
     def wheel(self,msg):
         now=time.monotonic()
         stamp=msg.header.stamp.sec+msg.header.stamp.nanosec/1e9
+        if getattr(self, 'physical', False) and not pi.frame_ok('/niihan/wheel/odom', msg):
+            self.wheel_time = -math.inf
+            self.wheel_stationary = False
+            return
         v=msg.twist.twist
         values=(v.linear.x,v.linear.y,v.angular.z)
         if not all(math.isfinite(x) for x in values):
@@ -415,7 +510,7 @@ class MotionGateway(Node):
         self.blocker = None
 
         def reject(name, received=None, limit=None):
-            if self.timing_diagnostics:
+            if self.timing_diagnostics or getattr(self, 'physical', False) is True:
                 self.blocker = fault(name, None if received is None else now-received, limit)
             return False
 
@@ -466,10 +561,10 @@ class MotionGateway(Node):
             p=tf.transform.translation
             if stamp>0 and -.1<=age<=self.limits["tf"] and all(math.isfinite(v) for v in (p.x,p.y)):
                 return p.x,p.y
-            if self.timing_diagnostics:
+            if self.timing_diagnostics or getattr(self, 'physical', False) is True:
                 self.blocker = fault("tf_invalid", age, -.1 if age < -.1 else self.limits["tf"], "ros")
         except (TransformException,ValueError):
-            if self.timing_diagnostics:
+            if self.timing_diagnostics or getattr(self, 'physical', False) is True:
                 self.blocker = fault("tf_missing", None, self.limits["tf"], "ros")
         return None
 
@@ -487,7 +582,20 @@ class MotionGateway(Node):
         linear=max(-max_linear,min(max_linear,linear))
         angular=max(-max_angular,min(max_angular,angular))
         if self.hardened:
+            physical = getattr(self, 'physical', False) is True
             prerequisites=self.prerequisites(now)
+            if physical:
+                checks = self.physical_checks(now)
+                checks['spatial_and_interlocks'] = prerequisites
+                prerequisites = all(checks.values())
+                if not prerequisites and not self.guard.latched:
+                    name = next(k for k, value in checks.items() if not value)
+                    self.trip(name, self.blocker or fault(name, None, None))
+                if self.intent and not self.state.enabled:
+                    self.trip('intent_while_disarmed', fault('intent', None, None))
+                if self.intent and now-self.intent_since>self.state.timeout and not fresh(
+                        now, self.state.received, self.state.timeout):
+                    self.trip('protected_command_timeout', fault('protected_command', None, self.state.timeout))
             if self.intent and now-self.intent_since>.5 and not fresh(now,self.state.received,self.state.timeout):
                 if self.timing_diagnostics is True and not self.guard.latched:
                     self.trip("protected_command_timeout", self.blocker or
@@ -496,6 +604,8 @@ class MotionGateway(Node):
             if self.timing_diagnostics is True and not prerequisites and not self.guard.latched:
                 self.trip("interlock_unavailable", self.blocker)
             allowed=self.guard.permits(now,self.state.received,prerequisites,self.intent)
+            if physical and self.guard.latched:
+                self.revoke()
             if not allowed:
                 linear=angular=0.
                 self.state.received=-math.inf
@@ -514,6 +624,13 @@ class MotionGateway(Node):
                 extra = {}
                 if self.timing_diagnostics:
                     extra = dict(first_fault=self.guard.first_fault, failed=self.blocker)
+                if physical:
+                    extra.update(failed=self.blocker, operating_mode=pi.PHYSICAL, checks=checks, graph_errors=self.graph_faults,
+                                 stationary=self.wheel_stationary and checks['wheel_feedback'],
+                                 challenge=self.authorization.challenge, result=self.authorization.last,
+                                 state=pi.operating_state(self.state.enabled, self.state.estop,
+                                    self.guard.latched, self.guard.reason, prerequisites,
+                                    self.wheel_stationary, not self.intent))
                 self.guard_pub.publish(String(data=json.dumps({**extra,"latched":self.guard.latched,
                     "reason":self.guard.reason,"intent":self.intent,"enabled":self.state.enabled,
                     "prerequisites":prerequisites,"command":[linear,angular]})))

@@ -1,4 +1,4 @@
-# CPU-only, amd64/arm64 Jazzy integration preview. External I/O and physical commissioning excluded.
+# CPU-only amd64/arm64 Jazzy. Pi commissioning is opt-in. The drive service is external.
 ARG ROS_BASE=ros:jazzy-ros-base-noble
 FROM ${ROS_BASE} AS dependencies
 SHELL ["/bin/bash","-o","pipefail","-c"]

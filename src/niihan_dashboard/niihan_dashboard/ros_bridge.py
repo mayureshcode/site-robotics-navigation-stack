@@ -32,6 +32,7 @@ from niihan_dashboard.mission_manager import MissionManager
 from niihan_dashboard.geofence_manager import GeofenceManager
 from niihan_dashboard.industrial_api import MissionStore, CaptureStore, battery_payload, capture_spec, hold_decision
 from niihan_bringup.timing import timed
+from niihan_bringup import commissioning as pi
 from niihan_bringup.spatial_policy import validate_zones, validate_operating_area
 from niihan_bringup.deployment_guard import pose_continuous, grid_fingerprint
 
@@ -125,6 +126,20 @@ class ROSBridgeNode(Node):
         self.declare_parameter("require_map_policy", False)
         self.declare_parameter("hardened_mode", False)
         self.hardened=bool(self.get_parameter("hardened_mode").value)
+        sim = self.get_parameter('use_sim_time').value
+        self.operating_mode = self.declare_parameter(
+            'operating_mode', 'simulation' if sim else pi.PREVIEW).value
+        self.odometry_mode = self.declare_parameter('odometry_mode', 'unknown').value
+        self.autonomy_validated = self.declare_parameter('autonomy_validated', False).value
+        self.physical = self.operating_mode == pi.PHYSICAL
+        if self.operating_mode not in (pi.PHYSICAL, pi.PREVIEW, 'simulation') or sim != (self.operating_mode == 'simulation'):
+            raise ValueError('Dashboard operating mode conflicts with clock')
+        if self.physical:
+            if not self.hardened:
+                raise ValueError('Commissioning requires hardened control')
+            self.commission_key = pi.launch_key()
+            self.source_pub = self.create_publisher(String, pi.SOURCE, 1)
+            self.commission_pub = self.create_publisher(String, pi.CHANNEL, 1)
         self._motion_intent=False
         self._last_checked_pose=None
         self._last_checked_stamp=None
@@ -312,6 +327,10 @@ class ROSBridgeNode(Node):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if not all(math.isfinite(v) for v in (linear_x, linear_y, angular_z, stamp)):
             return
+        if getattr(self, 'physical', False) and (not pi.frame_ok('/niihan/wheel/odom', msg)
+                or not -.05 <= self.get_clock().now().nanoseconds / 1e9 - stamp <= .5):
+            self._wheel_motion = None
+            return
         if stamp <= self._wheel_stamp:
             return
         self._wheel_stamp = stamp
@@ -458,7 +477,32 @@ class ROSBridgeNode(Node):
             self._guard_status={}
             self._guard_received=-math.inf
 
+    @synchronized
+    def request_hardware(self, action, map_id):
+        if not self.physical or action not in ('arm_hardware', 'reset_hardware_guard'):
+            return None, 'Hardware commissioning only'
+        guard = self._guard_status
+        ticket = guard.get('challenge')
+        if (not ticket or guard.get('operating_mode') != pi.PHYSICAL
+                or time.monotonic()-self._guard_received > .5):
+            return None, 'Waiting for fresh commissioning gateway status'
+        if (not self._api_lease_active or time.monotonic()-self._api_lease_time > .5
+                or not self._policy_ready() or map_id != self._active_map_id()
+                or self._active_navigation is not None or self.safety_manager.estop_active
+                or not self.pose_valid or not self.check_nav2() or self._motion_intent
+                or guard['intent'] or guard['enabled'] or not guard['prerequisites']
+                or not guard.get('stationary') or time.monotonic()-self._health_received > .5
+                or not self.telemetry['hardware_health'].get('ready')):
+            return None, 'Require lease, approved map, Nav2, clear stop, stationary wheels and all checks'
+        if guard['latched'] != (action == 'reset_hardware_guard'):
+            return None, 'Reset a latched guard first. Arming is a separate action.'
+        signed = pi.packet(self.commission_key, action, ticket, map_id, time.monotonic())
+        self.commission_pub.publish(String(data=signed))
+        return ticket, ''
+
     def _guard_ready(self):
+        if getattr(self, 'physical', False) and self._guard_status.get('state') != 'armed':
+            return False
         return (time.monotonic()-self._guard_received<=.5
                 and self._guard_status.get("enabled") is True
                 and self._guard_status.get("latched") is False
@@ -592,7 +636,12 @@ class ROSBridgeNode(Node):
             manual=self.safety_manager.mode=="MANUAL" and self.safety_manager.can_move() and op is None
             auto=(self.safety_manager.mode=="AUTO" and op is not None and not any(op.get(key) for key in
                   ("paused","pausing","cancelling","arrival_pending","capture_pending")) and not holding)
-            self._motion_intent=bool(ready and (manual or auto))
+            authorized_auto = auto and (not getattr(self, 'physical', False) or
+                                        (self.autonomy_validated and op.get('handle') is not None))
+            self._motion_intent=bool(ready and (manual or authorized_auto))
+            if getattr(self, 'physical', False):
+                source = ('manual' if manual else 'auto') if self._motion_intent else 'idle'
+                self.source_pub.publish(String(data=source))
             self.intent_pub.publish(Bool(data=self._motion_intent))
         self.api_permission_pub.publish(Bool(data=ready))
         if ready:
@@ -805,11 +854,15 @@ class ROSBridgeNode(Node):
             return self._response(action, False, str(exc))
 
     def _process_command(self, action, data):
+        if getattr(self, 'physical', False) and not self.autonomy_validated and (
+                action in ('start_mission', 'resume_mission', 'return_to_dock', 'nav_goal')
+                or (action == 'set_mode' and data.get('mode') == 'AUTO')):
+            return self._response(action, False, 'AUTO requires site validation. Supervised manual only.')
         if action in ('joystick', 'nav_goal', 'start_mission', 'resume_mission', 'return_to_dock') and self.get_parameter('require_health').value:
             if time.monotonic() - self._health_received > 2.0 or not self.telemetry.get('hardware_health', {}).get('ready', False):
                 return self._response(action, False, 'Motion inhibited: required sensor/drive health is unavailable.')
         if self.hardened and action in ("joystick","nav_goal","start_mission","resume_mission","return_to_dock") and not self._guard_ready():
-            return self._response(action,False,"Simulation gateway not armed; inspect guard status and explicitly reset while idle")
+            return self._response(action,False,"Gateway disarmed. Review guard status and recover while idle.")
         if action == "get_robot_info":
             return {"type": "robot_info", **self._robot_info()}
         if action == "get_gps_alignment":
@@ -1001,7 +1054,7 @@ class ROSBridgeNode(Node):
                     return self._response(action, False, message)
                 return self._response(action, *self.mission_manager.write_mission())
         elif action == 'start_mission':
-            return self._response(action, *self.send_waypoints())
+            return self._response(action, *self.send_waypoints(data.get('repeat', 1)))
         elif action == 'pause_mission':
             return self._response(action, *self.pause_mission())
         elif action == 'resume_mission':
@@ -1065,12 +1118,12 @@ class ROSBridgeNode(Node):
         return self._dispatch_target(operation)
 
     @synchronized
-    def send_waypoints(self):
+    def send_waypoints(self, repeat=1):
         targets = copy.deepcopy(self.mission_manager.waypoints)
         success, message = self._can_start_navigation(targets)
         if not success:
             return success, message
-        if not self.mission_manager.start_mission():
+        if not self.mission_manager.start_mission(repeat):
             return False, 'Write a nonempty mission before starting it.'
         operation = {'kind': 'mission', 'targets': targets, 'index': 0, 'cancelling': False}
         self._active_navigation = operation
@@ -1342,6 +1395,9 @@ class ROSBridgeNode(Node):
             self._trigger_estop("Required capture could not be persisted.")
 
     def _complete_arrival(self,operation):
+        if self._active_navigation is not operation or any(
+                operation.get(k) for k in ('cancelling', 'paused', 'pausing', 'failure')):
+            return
         if operation["kind"] == "mission" and operation["targets"][operation["index"]].get("capture"):
             if operation.get("capture_completed_index") != operation["index"]:
                 map_id = self._active_map_id()
@@ -1357,11 +1413,24 @@ class ROSBridgeNode(Node):
         operation.pop('correction',None);operation.pop('corrections',None)
         if operation['kind']=='mission':
             index=operation['index'];self.mission_manager.waypoints[index]['status']='COMPLETED'
-            if index+1<len(operation['targets']):
-                operation['index']+=1;self.mission_manager.current_waypoint_index=operation['index']
-                self.mission_manager.waypoints[operation['index']]['status']='ACTIVE'
-                self.mission_manager.message=f"Navigating to waypoint {operation['index']+1}."
-                self._dispatch_target(operation);return
+            manager = self.mission_manager
+            wrap = index + 1 == len(operation['targets'])
+            if not wrap or manager.another_cycle():
+                next_index = 0 if wrap else index + 1
+                # Replan from the actual pose, including the last-to-first leg.
+                ok, reason = self._can_start_navigation(operation['targets'][next_index:], resuming=True)
+                if not ok:
+                    self._trigger_estop('Patrol interrupted. ' + reason)
+                    self._finish_navigation(operation, 'FAILED', reason)
+                    return
+                if wrap:
+                    manager.next_cycle()
+                operation.pop('capture_completed_index', None)
+                operation['index'] = manager.current_waypoint_index = next_index
+                manager.waypoints[next_index]['status'] = 'ACTIVE'
+                manager.message = f'Cycle {manager.cycle}, navigating to waypoint {next_index+1}.'
+                self._dispatch_target(operation)
+                return
         self._finish_navigation(operation,'COMPLETED','Target reached; fresh XYZ position verified.')
 
     def _finish_navigation(self, operation, state, message):
@@ -1384,6 +1453,9 @@ class ROSBridgeNode(Node):
     @synchronized
     def get_telemetry_json(self):
         return json.dumps({'type': 'telemetry', 'timestamp': self.get_clock().now().nanoseconds / 1e9,
+                           'operating_mode': self.operating_mode, 'odometry_mode': self.odometry_mode,
+                           'autonomy_validated': self.autonomy_validated,
+                           'health_fresh': time.monotonic()-self._health_received <= .5,
                            'pose': self.telemetry['pose'], 'pose_valid': self.pose_valid,
                            'battery': self._battery_status(), 'robot_info': self._robot_info(),
                            'gps_alignment': self._gps_alignment(),

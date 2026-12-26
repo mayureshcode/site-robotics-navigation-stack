@@ -10,6 +10,7 @@ import signal
 import sys
 import uuid
 from std_srvs.srv import Trigger
+from niihan_bringup import commissioning as pi
 from pathlib import Path
 from niihan_dashboard.industrial_api import ControlSession, envelope
 from ament_index_python.packages import get_package_share_directory
@@ -54,6 +55,40 @@ class DashboardServer:
         finally:
             self.ros_node.publish_api_permission(False)
 
+    async def hardware_request(self, cmd, connection):
+        node = self.ros_node
+        action = cmd['action']
+        if (node.operating_mode != pi.PHYSICAL or not node.hardened
+                or node.get_parameter('use_sim_time').value or not self.security.owns(connection)):
+            return False, 'Active hardware operator required'
+        if action == 'disarm_hardware':
+            # Always assert stop, including when the gateway cannot answer.
+            before = node._guard_received
+            node.process_command({'action': 'estop'})
+            deadline = asyncio.get_running_loop().time() + .8
+            while asyncio.get_running_loop().time() < deadline:
+                if (node._guard_received > before and node._guard_status.get('enabled') is False
+                        and node._guard_status.get('state') == 'emergency_stopped'):
+                    return True, 'Disarmed and stop latched'
+                await asyncio.sleep(.02)
+            return False, 'Stop asserted. Gateway did not confirm disarm.'
+        ticket, reason = node.request_hardware(action, cmd.get('map_id'))
+        if not ticket:
+            return False, reason
+        deadline = asyncio.get_running_loop().time() + .8
+        while self.security.owns(connection) and asyncio.get_running_loop().time() < deadline:
+            guard = node._guard_status
+            result = guard.get('result') or {}
+            if result.get('ticket') == ticket:
+                confirmed = (guard.get('enabled') is (action == 'arm_hardware')
+                             and guard.get('latched') is False)
+                if result.get('ok') and confirmed:
+                    return True, guard['state'].replace('_', ' ')
+                return False, 'Request denied. Check guard, feedback and stationary state.'
+            await asyncio.sleep(.02)
+        node.process_command({'action': 'estop'})
+        return False, 'Confirmation missing or lease lost. Stop asserted.'
+
     async def secured_command(self, cmd, principal, role, connection):
         if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
             return {"type": "command_response", "success": False, "message": "Invalid command"}
@@ -67,6 +102,8 @@ class DashboardServer:
             return dict(self.ros_node.process_command(cmd), request_id=request_id)
         if role != "operator":
             return response(False, "Operator role required")
+        if self.ros_node.operating_mode == pi.PREVIEW and action != "estop":
+            return response(False, "Hardware preview is read-only")
         # A stop is never delayed by audit IO or ownership checks.
         if action == "estop":
             stopped = self.ros_node.process_command({"action": "estop"})
@@ -88,9 +125,11 @@ class DashboardServer:
                 result = dict(stopped, request_id=request_id)
             elif not self.security.owns(connection):
                 result = response(False, "Acquire and renew exclusive control first")
+            elif action in pi.ACTIONS:
+                result = response(*await self.hardware_request(cmd, connection))
             elif action == "reset_simulation_guard":
                 node = self.ros_node
-                # Never expose a physical reset, or a caller-selected ROS service.
+                # Fixed simulation service only. Physical requests use a separate channel.
                 if (not node.hardened or not node.get_parameter("use_sim_time").value
                         or node.get_parameter("guard_status_topic").value != "/simulation_motion_gateway/guard_status"
                         or not node._policy_ready() or cmd.get("map_id") != node._active_map_id()
@@ -148,6 +187,8 @@ class DashboardServer:
             async with ws_lock:
                 payload = json.loads(msg)
                 node = self.ros_node
+                if payload.get('type') == 'authentication':
+                    payload['operating_mode'] = node.operating_mode
                 payload = envelope(payload, node.get_clock().now().nanoseconds / 1e9,
                                    bool(node.get_parameter("use_sim_time").value))
                 await websocket.send(json.dumps(payload))
@@ -276,6 +317,8 @@ def main(args=None):
     dashboard_server = DashboardServer()
     dashboard_server.ros_node = ros_node
     dashboard_server.configure_security(bind_host)
+    if ros_node.operating_mode == pi.PHYSICAL and not dashboard_server.security:
+        raise RuntimeError('Hardware commissioning requires authenticated API')
     if dashboard_server.security:
         from rclpy.parameter import Parameter
         results = ros_node.set_parameters([Parameter("require_health", value=True),

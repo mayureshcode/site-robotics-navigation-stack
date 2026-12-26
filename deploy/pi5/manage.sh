@@ -2,7 +2,7 @@
 # Run as the commissioning account on the Pi, not inside a container.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-image=site-robotics-navigation:pi5-integration-arm64
+image=site-robotics-navigation:pi5-commissioning-v3-arm64
 archive=site-robotics-navigation-arm64.tar.gz
 compose=(docker compose -f compose.yaml)
 check_host() {
@@ -56,16 +56,17 @@ case "${1:-help}" in
     [[ -s config/security.json ]] || { echo 'Missing config/security.json' >&2; exit 2; }
     "${compose[@]}" up -d --force-recreate --no-build --pull never
     for attempt in $(seq 1 30); do
-      if "${compose[@]}" logs --no-color navigation-preview | grep 'NAVIGATION INTEGRATION PREVIEW' >/dev/null; then break; fi
+      if "${compose[@]}" logs --no-color navigation-preview | grep 'NAVIGATION CONFIG VALIDATED mode='; then break; fi
       if [[ -z "$("${compose[@]}" ps -q --status running navigation-preview)" || "$attempt" == 30 ]]; then
         "${compose[@]}" logs --tail=60 navigation-preview >&2
-        echo 'Preview validation failed or timed out. Check the configuration and logs.' >&2
+        echo 'Navigation validation failed or timed out. Check the configuration and logs.' >&2
         exit 2
       fi
       sleep 1
     done
     "${compose[@]}" ps
-    echo 'Physical drive disabled. Nav2 is not automatically activated.'
+    echo 'Startup disarmed. A healthy container only confirms service availability.'
+    echo 'Review sensors, map and safety prerequisites before manual Nav2 activation.'
     echo "From your PC: ssh -N -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 $(id -un)@<PI-IP>"
     echo "Pi addresses: $(hostname -I)"
     echo 'Open http://localhost:8080 on the PC after SSH connects; select Read-only observer.'
@@ -78,10 +79,31 @@ case "${1:-help}" in
   stop)
     "${compose[@]}" stop
     ;;
+  activate-nav2|save-map)
+    check_host
+    check_image
+    # Fixed lifecycle and map endpoints only. Neither clears stop or arms the gateway.
+    "${compose[@]}" exec -T navigation-preview bash -ec '
+      source /opt/ros/jazzy/setup.bash
+      source /opt/niihan/scripts/environment.sh
+      source /opt/niihan/install/local_setup.bash
+      if [[ "$1" == activate-nav2 ]]; then
+        timeout 90 ros2 service call /lifecycle_manager_navigation/manage_nodes nav2_msgs/srv/ManageLifecycleNodes "{command: 0}"
+        for node in controller_server planner_server bt_navigator collision_monitor velocity_smoother; do
+          ros2 lifecycle get "/$node" | grep -F "active [3]"
+        done
+      else
+        timeout 90 ros2 service call /niihan/slam/save_map std_srvs/srv/Trigger "{}"
+      fi
+    ' bash "$1"
+    ;;
   token)
-    cat credentials/observer.token
+    case "${2:-observer}" in
+      observer|operator) cat "credentials/${2:-observer}.token" ;;
+      *) echo 'Select observer or operator' >&2; exit 2 ;;
+    esac
     ;;
   *)
-    echo 'Usage: bash manage.sh {install [--migrate]|start|status|stop|token}'
+    echo 'Usage: bash manage.sh {install [--migrate]|start|status|stop|activate-nav2|save-map|token [observer|operator]}'
     ;;
 esac

@@ -104,6 +104,7 @@ def read_topics(path):
         if (not re.fullmatch(r'(/[a-zA-Z_][a-zA-Z_0-9]*)+', value)
                 or '__' in value or 'cmd_vel' in value or (value in reserved and not (key == 'scan' and value == '/scan'))
                 or value in PORTS.values() or value in PROTECTED.values()
+                # The API namespace includes the commissioning and source authorization channels.
                 or value.startswith(('/niihan/api/', '/niihan/zones/', '/motion_gateway/', '/glim_ros/'))):
             raise ValueError(f'{path}: invalid or reserved topic {key}={value}')
     return topics

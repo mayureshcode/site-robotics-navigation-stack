@@ -18,9 +18,12 @@ class UniqueLoader(yaml.SafeLoader):
         return result
 
 
-def read(root, name, fields):
+def read(root, name, fields, defaults=None):
     path = root / (name + ".yaml")
     data = yaml.load(path.read_text(), Loader=UniqueLoader)
+    if defaults and type(data) is dict:
+        data = {**defaults, **data}
+        fields = [*fields, *defaults]
     if type(data) is not dict or set(data) != set(fields):
         raise ValueError(f"{path} requires exactly {sorted(fields)}")
     return data
@@ -39,13 +42,19 @@ def load_profile(directory, sim):
     root = Path(directory)
     name = "simulation" if sim else "hardware_pi5"
     fields = ["profile", "use_sim_time", "sync_scan_tf"]
-    p = read(root, name, fields if sim else fields + ["limits", "drive_enabled"])
+    defaults = None if sim else dict(operating_mode="hardware_preview", autonomy_validated=False)
+    p = read(root, name, fields if sim else fields + ["limits", "drive_enabled"], defaults)
     if (type(sim) is not bool or p["use_sim_time"] is not sim or p["profile"] != name
             or type(p["sync_scan_tf"]) is not bool):
         raise ValueError("Timing profile and ROS clock must match")
     if not sim:
         if p["drive_enabled"] is not False or p["sync_scan_tf"] or type(p["limits"]) is not dict:
-            raise ValueError("Pi profile must remain observer-only")
+            raise ValueError("Hardware startup is observer-only. Keep drive_enabled and sync_scan_tf false")
+        if p["operating_mode"] not in ("hardware_preview", "hardware_commissioning"):
+            raise ValueError("Expected hardware_preview or hardware_commissioning")
+        if type(p["autonomy_validated"]) is not bool or (
+                p["autonomy_validated"] and p["operating_mode"] != "hardware_commissioning"):
+            raise ValueError("autonomy_validated must be boolean and may only be true in commissioning")
         if set(p["limits"]) != set(BOUNDS):
             raise ValueError("Missing or unknown hardware limit")
         for key, (_, high) in BOUNDS.items():
