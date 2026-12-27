@@ -91,6 +91,7 @@ def read_topics(path):
     used = {}
     reserved = {'/clock', '/tf', '/tf_static', '/rosout', '/parameter_events',
                 '/robot_description', '/joint_states', '/glim_ros/odom_corrected',
+                '/niihan/fusion/unused_tf',
                 '/glim_ros/odom_scanend', '/niihan/localizer/status',
                 '/niihan/sensors/panoramic/front/image_raw', '/scan'}
     for key, value in topics.items():

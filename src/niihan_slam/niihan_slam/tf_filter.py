@@ -237,6 +237,8 @@ class TfFilter(Node):
         self.flush()
 
     def flush(self):
+        if self.authorities and not self.authorities.ready:
+            return
         for stamp, pose in self.align.resolve(self.now(), self.cfg):
             self.pub.publish(TFMessage(transforms=[tf('map', 'odom', stamp+self.offset, pose)]))
 

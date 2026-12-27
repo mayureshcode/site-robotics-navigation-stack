@@ -42,6 +42,30 @@ Ran the existing `tests/odometry/run_core.sh` harness against the available robo
 
 Turn yaw RMS was 1.025° for the GLIM proxy, 13.237° for wheels and 0.863° for EKF. Wheel-only had the lowest horizontal error in three synthetic cases. Fusion reduced slip error and turn heading error in this fixture. Field accuracy remains unknown.
 
+## ARM64 startup follow-up
+
+The Mac ARM64 build at revision 738cc5d completed, but its isolated preview smoke
+test stopped when the TF ownership check encountered DDS endpoint metadata with
+an unknown node identity. The required odometry process exited and the launch
+shut down before the dashboard probe could succeed. No handover archive was
+exported. This is separate from the simulation mission command-timeout issue.
+
+The startup guard now waits at most ten seconds for unresolved publisher
+identities, withholding public odometry and TF until ownership is verified.
+Known conflicting publishers are rejected immediately, as are unresolved
+identities after initial readiness or the deadline. The dormant
+robot_localization dynamic TF endpoint is isolated from the public Pi TF graph;
+both EKF inputs already use odom/base_nav and publish_tf remains false.
+The packaging smoke check now prints probe errors and complete container logs
+on failure, without relaxing its checks.
+
+Follow-up local verification: six direct Python checks passed (four discovery
+topics, timeout and known conflicts, saved-map authority and invalid TF).
+Modified Python files compile, package shell syntax and git diff checks pass.
+The full pytest suite could not be rerun in the current environment because
+pytest is unavailable. Repeat the ARM64 packaging smoke check on the Mac;
+no physical drive or live ROS validation of this fix has been performed.
+
 ## Not executed and required before release
 
 1. Build the v3 ARM64 image with `scripts/package_pi5.sh`. The script now starts both profiles on an isolated network, checks observer authentication and inhibited output and checks shutdown before export. Docker, Buildx, ROS 2, Gazebo and a Pi were unavailable here. No image archive or physical release has been produced.

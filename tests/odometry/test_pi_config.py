@@ -200,6 +200,53 @@ def test_duplicate_tf_and_odom(site, mapping):
         assert not guard.ready
 
 
+
+@pytest.mark.parametrize('topic', ['/tf', '/odom', '/tf_static', '/odometry/filtered'])
+def test_discovery_metadata_startup(site, topic):
+    path, mount = raw_model(site)
+    _, model = load_model(path, mount)
+    unknown = '_NODE_NAMESPACE_UNKNOWN_/_NODE_NAME_UNKNOWN_'
+    clock = [100.]
+    guard = Authorities(model, True, clock=lambda: clock[0])
+    for child, (parent, fixed) in model.items():
+        guard.observe(parent, child, fixed)
+    graph = ['lio_tf_filter', 'robot_state_publisher']
+    owners = {'/odom': ('lio_tf_filter', ['lio_tf_filter']),
+              '/tf_static': ('robot_state_publisher', ['robot_state_publisher']),
+              '/odometry/filtered': ('local_ekf', ['local_ekf'])}
+    unresolved = graph + [unknown] if topic == '/tf' else graph
+    pending = dict(owners)
+    if topic != '/tf':
+        expected, names = owners[topic]
+        pending[topic] = (expected, [unknown])
+    guard.check(unresolved, pending)
+    assert not guard.ready
+    clock[0] += 1.
+    guard.check(graph, owners)
+    assert guard.ready
+    with pytest.raises(RuntimeError, match='Unresolved publisher identities'):
+        guard.check(unresolved, pending)
+    assert not guard.ready
+
+
+def test_discovery_timeout_and_known_conflicts(site):
+    path, mount = raw_model(site)
+    _, model = load_model(path, mount)
+    unknown = '_NODE_NAMESPACE_UNKNOWN_/_NODE_NAME_UNKNOWN_'
+    clock = [0.]
+    guard = Authorities(model, True, clock=lambda: clock[0])
+    guard.check(['lio_tf_filter', unknown], {})
+    assert not guard.ready
+    with pytest.raises(RuntimeError, match='Unexpected or duplicate'):
+        guard.check(['lio_tf_filter', 'lio_tf_filter', unknown], {})
+    with pytest.raises(RuntimeError, match='Conflicting publishers'):
+        guard.check([unknown], {'/odom': ('lio_tf_filter', [unknown, 'driver'])})
+    clock[0] += 10.
+    with pytest.raises(RuntimeError, match='Unresolved publisher identities'):
+        guard.check(['lio_tf_filter', unknown], {})
+    assert not guard.ready
+
+
 def launch_args(monkeypatch, site):
     api = builder(monkeypatch)
     monkeypatch.setattr(sys.modules['launch.actions'], 'Shutdown', lambda **kw: kw, raising=False)
@@ -240,6 +287,11 @@ def test_pi_launch_and_restart(site, monkeypatch, saved, mode):
         if mode == 'ekf':
             ekf = nodes['local_ekf']
             assert not ekf.parameters[1]['publish_tf'] and 'imu0' not in ekf.parameters[1]
+            assert ('/tf', '/niihan/fusion/unused_tf') in ekf.remappings
+            assert ekf.parameters[1]['world_frame'] == ekf.parameters[1]['odom_frame'] == 'odom'
+            assert ekf.parameters[1]['base_link_frame'] == 'base_nav'
+            assert all(('/tf', '/niihan/fusion/unused_tf') not in getattr(n, 'remappings', [])
+                       for name, n in nodes.items() if name != 'local_ekf')
             assert ('/niihan/fusion/glim', '/driver/fusion_glim') in ekf.remappings
             assert ('/odometry/filtered', '/driver/filtered') in ekf.remappings
         for name in ('health_supervisor', 'motion_gateway', 'lio_tf_filter', 'niihan_dashboard_node'):

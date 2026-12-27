@@ -68,12 +68,13 @@ async def main():
 asyncio.run(main())'
 ok=false
 for _ in $(seq 1 30); do
-    if docker exec -i "$container" python3 -c "$probe" "$operating" < "$work/smoke_credentials/observer.token" 2>/dev/null; then ok=true; break; fi
+    if docker exec -i "$container" python3 -c "$probe" "$operating" < "$work/smoke_credentials/observer.token" 2>"$work/probe-error.log"; then ok=true; break; fi
     if [[ "$(docker inspect --format '{{.State.Running}}' "$container")" != true ]]; then break; fi
     sleep 2
 done
 if [[ "$ok" != true ]]; then
-    docker logs --tail=100 "$container" >&2
+    cat "$work/probe-error.log" >&2
+    docker logs "$container" >&2
     echo 'Headless dashboard startup check failed; no handover archive exported.' >&2
     exit 1
 fi

@@ -217,7 +217,13 @@ def stack(context):
             node('niihan_bringup','motion_gateway','motion_gateway',[gateway],remappings=routes),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(str(desc/'launch'/'niihan_navigation.launch.py')),launch_arguments={'use_sim_time':str(sim).lower(),'autostart':arg('nav2_autostart'),'params_file':str(generated),'bt_xml':str(share/'config'/'navigate_to_pose_position_jazzy.xml')}.items())]
         if od['mode']=='ekf':
-            nodes.append(node('robot_localization','ekf_node','local_ekf',[ekf_parameters(ek)]))
+            # robot_localization advertises /tf even with publish_tf=false.
+            # The router already normalizes both inputs to odom/base_nav, so
+            # the EKF needs no public dynamic transforms. Isolate its unused
+            # broadcaster (and listener) from the guarded Pi TF graph.
+            ekf_routes = [('/tf', '/niihan/fusion/unused_tf')] if model else []
+            nodes.append(node('robot_localization','ekf_node','local_ekf',[ekf_parameters(ek)],
+                              remappings=ekf_routes))
         print(f"Validated tuning {tuning_path}, odometry={od['mode']}, wheel={od['wheel_topic']}, GLIM={od['glim_topic']}, effective Nav2={generated}",flush=True)
         if mode=='localization':
             nodes.append(node('niihan_slam','saved_localizer','saved_map_localizer',[{'map_file':str(map_file),'initial_x':float(arg('initial_x')),'initial_y':float(arg('initial_y')),'initial_yaw':float(arg('initial_yaw')),'cloud_topic':cloud}]))
